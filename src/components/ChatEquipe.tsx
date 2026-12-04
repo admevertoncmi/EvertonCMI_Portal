@@ -13,6 +13,8 @@ import {
   chatEquipeInicial, chatEquipeConversa, chatEquipeNaoLidas, enviarMensagemChat, prepararAnexoChat,
   transcreverAudioChatAction, perfilMembroChat, type ChatInicial, type PerfilChat,
 } from '@/actions/chat-equipe'
+import { vistoEquipe } from '@/actions/presenca'
+import { useStatusEquipe, statusDe, rotuloPresenca, BolinhaPresenca, type StatusPresenca } from '@/components/PresencaEquipe'
 
 const ROLE: Record<string, string> = { admin: 'Gestor', planner: 'Decupador', editor: 'Editor', designer: 'Designer' }
 const canalDireto = (a: string, b: string) => `dm:${[a, b].sort().join(':')}`
@@ -81,7 +83,30 @@ export default function ChatEquipe({ theme = 'light', onAbrirDemanda }: {
     if (perfilId) perfilMembroChat(perfilId).then(setPerfil).catch(() => setPerfil({ erro: 'Não foi possível abrir o perfil' }))
   }, [perfilId])
 
-  const outros = useMemo(() => (dados?.membros || []).filter(m => m.id !== dados?.euId), [dados])
+  // Presença: online/ausente ao vivo + "visto por último" (relido a cada minuto, o que também atualiza o "há X min")
+  const presenca = useStatusEquipe()
+  const [visto, setVisto] = useState<Record<string, string>>({})
+  useEffect(() => {
+    const buscar = () => { if (document.visibilityState === 'visible') vistoEquipe().then(setVisto).catch(() => {}) }
+    buscar()
+    const t = setInterval(buscar, 60000)
+    return () => clearInterval(t)
+  }, [])
+  const status = (id: string): StatusPresenca => statusDe(presenca, id)
+  const ORDEM: Record<StatusPresenca, number> = { online: 0, ausente: 1, offline: 2 }
+
+  // Quem está online aparece primeiro, depois ausentes, depois o resto (cada grupo em ordem alfabética)
+  const outros = useMemo(() => (dados?.membros || []).filter(m => m.id !== dados?.euId)
+    .sort((a, b) => ORDEM[statusDe(presenca, a.id)] - ORDEM[statusDe(presenca, b.id)]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [dados, presenca])
+  const onlineAgora = outros.filter(m => status(m.id) === 'online').length
+  const fotoComStatus = (p: { id: string; nome: string; foto_url: string | null }, tamanho: number) => (
+    <span className="relative shrink-0 inline-flex" title={rotuloPresenca(status(p.id), visto[p.id])}>
+      <Avatar pessoa={{ id: p.id, nome: p.nome, foto_url: p.foto_url }} tamanho={tamanho} title="" />
+      <BolinhaPresenca status={status(p.id)} tamanho={Math.max(10, Math.round(tamanho * 0.3))} />
+    </span>
+  )
   const nao = dados?.naoLidas || {}
   const euId = dados?.euId || ''
 
@@ -103,7 +128,8 @@ export default function ChatEquipe({ theme = 'light', onAbrirDemanda }: {
 
   const par = canal === 'geral' ? null : outros.find(m => canalDireto(euId, m.id) === canal)
   const titulo = canal === 'geral' ? 'Geral' : par?.nome || 'Conversa'
-  const sub = canal === 'geral' ? 'Todos da equipe' : par ? ROLE[par.role] || par.role : ''
+  const subGeral = onlineAgora ? `Todos da equipe · ${onlineAgora} online agora` : 'Todos da equipe'
+  const sub = canal === 'geral' ? subGeral : par ? `${ROLE[par.role] || par.role} · ${rotuloPresenca(status(par.id), visto[par.id])}` : ''
   const borda = dark ? 'border-zinc-800' : 'border-zinc-200'
   const fundo = dark ? 'bg-zinc-900' : 'bg-white'
 
@@ -140,11 +166,11 @@ export default function ChatEquipe({ theme = 'light', onAbrirDemanda }: {
       {/* LISTA DE CONVERSAS */}
       <aside className={`${naConversa ? 'hidden' : 'flex'} md:flex flex-col w-full md:w-72 shrink-0 md:border-r ${borda} overflow-y-auto`}>
         <p className="px-4 pt-4 pb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Conversas</p>
-        {itemLista('geral', 'Geral', 'Todos da equipe',
+        {itemLista('geral', 'Geral', subGeral,
           <span className="w-9 h-9 rounded-full bg-brand-soft text-brand inline-flex items-center justify-center shrink-0 dark:bg-brand/20"><Users size={17} /></span>)}
         <p className="px-4 pt-4 pb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">Pessoas</p>
         {outros.length === 0 && <p className="px-4 text-[13px] text-zinc-500">Ainda não há outras pessoas na equipe.</p>}
-        {outros.map(m => itemLista(canalDireto(euId, m.id), m.nome, ROLE[m.role] || m.role, <Avatar pessoa={{ id: m.id, nome: m.nome, foto_url: m.foto_url }} tamanho={36} />))}
+        {outros.map(m => itemLista(canalDireto(euId, m.id), m.nome, `${ROLE[m.role] || m.role} · ${rotuloPresenca(status(m.id), visto[m.id])}`, fotoComStatus(m, 36)))}
       </aside>
 
       {/* CONVERSA */}
@@ -153,10 +179,10 @@ export default function ChatEquipe({ theme = 'light', onAbrirDemanda }: {
           <button type="button" onClick={() => setNaConversa(false)} aria-label="Voltar para as conversas" className="md:hidden w-9 h-9 -ml-1 rounded-lg inline-flex items-center justify-center text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"><ArrowLeft size={18} /></button>
           {par ? (
             <button type="button" onClick={() => setPerfilId(par.id)} title="Ver perfil" className="flex items-center gap-3 min-w-0 text-left rounded-lg hover:opacity-80 transition-opacity">
-              <Avatar pessoa={{ id: par.id, nome: par.nome, foto_url: par.foto_url }} tamanho={34} />
+              {fotoComStatus(par, 34)}
               <span className="leading-tight min-w-0">
                 <span className="block text-[14px] font-semibold truncate">{titulo}</span>
-                <span className="block text-[11.5px] text-zinc-500 truncate">{sub} · ver perfil</span>
+                <span className="block text-[11.5px] text-zinc-500 truncate">{sub}</span>
               </span>
             </button>
           ) : (<>
@@ -193,8 +219,12 @@ export default function ChatEquipe({ theme = 'light', onAbrirDemanda }: {
               : (
               <div className="px-6 pb-6 -mt-2">
                 <div className="flex flex-col items-center text-center">
-                  <Avatar pessoa={{ id: perfil.id, nome: perfil.nome, foto_url: perfil.foto_url }} tamanho={72} />
+                  {fotoComStatus(perfil, 72)}
                   <h3 className="text-lg font-semibold mt-3">{perfil.nome}</h3>
+                  <p className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-zinc-600 dark:text-zinc-300 mb-0.5">
+                    <span className={`w-2 h-2 rounded-full ${status(perfil.id) === 'online' ? 'bg-green-500' : status(perfil.id) === 'ausente' ? 'bg-amber-400' : 'bg-zinc-300 dark:bg-zinc-600'}`} />
+                    {rotuloPresenca(status(perfil.id), visto[perfil.id])}
+                  </p>
                   <p className="text-[13px] text-zinc-500">{ROLE[perfil.role] || perfil.role}{perfil.desde ? ` · na equipe desde ${new Date(perfil.desde).toLocaleDateString('pt-BR', { month: 'short', year: 'numeric' })}` : ''}</p>
                 </div>
                 <div className="grid grid-cols-2 gap-2.5 mt-5">

@@ -23,6 +23,8 @@ import { lerTemaEquipe, salvarTema } from '@/actions/tema'
 import { marcaData, entradasInstrucao, separarDatas, recolocarDatas } from '@/lib/instrucoes'
 import SinoNotificacoes, { marcarTarefaLida } from '@/components/SinoNotificacoes'
 import ChatEquipe, { useChatNaoLidas } from '@/components/ChatEquipe'
+import { BotaoTopo } from '@/components/BotaoTopo'
+import { PresencaEquipe } from '@/components/PresencaEquipe'
 import { prepararFoto, comTipoCerto } from '@/lib/preparar-imagem'
 import { useState, useCallback, useEffect, useMemo, useRef, startTransition } from 'react'
 import { createPortal } from 'react-dom'
@@ -932,6 +934,13 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   }, [materiais]);
   const chatNaoLidas = useChatNaoLidas();
   const sino = (mobile = false) => <SinoNotificacoes onAbrir={abrirConversaPorId} onDisponivel={setSinoAtivo} fallback={mensagensClientesBtn(mobile)} />;
+  // Chat da equipe e Solicitação de ajustes: só ícone, ao lado do sino (ficam destacados com a contagem quando chega algo)
+  const botoesChatAjustes = () => <>
+    <BotaoTopo icon={MessageSquare} label="Chat da equipe" count={chatNaoLidas} ativo={activeTab === 'chat-equipe'} theme={theme}
+      onClick={() => { setActiveTab('chat-equipe'); setTopMenuOpen(null); setIsMobileMenuOpen(false); }} />
+    <BotaoTopo icon={AlertTriangle} label="Solicitação de ajustes" count={notificacoesAjustes.length} ativo={activeTab === 'solicitacao-ajustes'} theme={theme}
+      onClick={() => { setActiveTab('solicitacao-ajustes'); setTopMenuOpen(null); setIsMobileMenuOpen(false); }} />
+  </>;
   // Ícone de mensagens dos clientes no topo: lista as conversas com mensagem nova e abre a conversa
   // (usado só enquanto a tabela de notificações não existe no banco)
   const mensagensClientesBtn = (mobile = false) => (
@@ -2883,6 +2892,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   return (
     <div className={`flex h-[100dvh] ${tc.bgApp} font-sans ${tc.textMain} overflow-hidden ${theme}`} suppressHydrationWarning>
       <Toaster position="top-right" richColors theme={theme} />
+      <PresencaEquipe />
 
       {/* CABEÇALHO MOBILE */}
       <div className={`md:hidden fixed top-0 left-0 w-full z-[100] px-4 py-3 safe-pt-header-admin flex items-center justify-between gap-3 border-b ${theme === 'dark' ? 'bg-zinc-900 border-zinc-800' : 'bg-white border-zinc-200'}`}>
@@ -2895,10 +2905,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
           </button>
           {sino(true)}
-          <button onClick={() => { setActiveTab('solicitacao-ajustes'); setIsMobileMenuOpen(false); }} aria-label="Solicitações de ajuste" className={`relative w-9 h-9 inline-flex items-center justify-center rounded-[10px] ${theme === 'dark' ? 'bg-zinc-800 text-zinc-300' : 'bg-zinc-100 text-zinc-500'}`}>
-            <Bell size={17} />
-            {notificacoesAjustes.length > 0 && <span className="absolute top-1.5 right-2 w-2 h-2 bg-red-500 rounded-full"></span>}
-          </button>
+          {botoesChatAjustes()}
         </div>
       </div>
 
@@ -2936,8 +2943,6 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
           {navItem('geral', 'Início', Home)}
           {navGroup('planejamento', 'Planejamento', ListTodo, PLAN_SUBS.map(s => ({ ...s, count: planCounts[s.id], danger: s.id === 'problemas' })), planSub, totalPlanejamento)}
           {navItem('materiais-aprovacao', 'Aprovação interna', ClipboardCheck, filaMateriaisAprovacao.length, 'bg-brand-soft text-brand')}
-          {navItem('chat-equipe', 'Chat da equipe', MessageSquare, chatNaoLidas, 'bg-brand-soft text-brand')}
-          {navItem('solicitacao-ajustes', 'Solicitação de ajustes', Bell, notificacoesAjustes.length, 'bg-red-50 text-red-600 dark:bg-red-900/30 dark:text-red-400')}
           {navItem('materiais-aprovados', 'Prontos para postar', CheckCircle2, filaMateriaisAprovados.length, 'bg-green-50 text-green-600 dark:bg-green-900/30 dark:text-green-400')}
 
           {!isSidebarCollapsed ? <p className="px-2.5 text-[11px] font-semibold text-zinc-400 tracking-wider uppercase mb-2 pt-5">Configurações</p> : <div className="my-3 border-t border-zinc-200 dark:border-zinc-800 mx-2" />}
@@ -3003,13 +3008,12 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             PLAN_SUBS.map(s => dropdownItem(s.label, () => setActiveTab('planejamento', s.id), { dot: s.dot, count: planCounts[s.id], on: activeTab === 'planejamento' && planSub === s.id }))
           )}
           {topLink('materiais-aprovacao', 'Aprovação interna', ClipboardCheck, filaMateriaisAprovacao.length, 'Aprovação')}
-          {topLink('chat-equipe', 'Chat da equipe', MessageSquare, chatNaoLidas, 'Chat')}
-          {topLink('solicitacao-ajustes', 'Solicitação de ajustes', Bell, notificacoesAjustes.length, 'Ajustes')}
           {topLink('materiais-aprovados', 'Prontos para postar', CheckCircle2, filaMateriaisAprovados.length, 'Prontos')}
         </nav>
         <div className="ml-auto flex items-center gap-2 shrink-0">
           {globalSearchBox('w-36 lg:w-56 xl:w-60 2xl:w-72')}
           {sino()}
+          {botoesChatAjustes()}
           {/* Configurações abre a página com abas (Clientes, Equipe, Relatórios, Cores do tema) */}
           <button type="button" onClick={() => { setActiveTab('cadastro-clientes'); setTopMenuOpen(null); }} aria-label="Configurações" title="Configurações" className={`w-9 h-9 inline-flex items-center justify-center rounded-[10px] transition-colors ${configAtivo ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : `${theme === 'dark' ? 'bg-zinc-800 text-zinc-300' : 'bg-zinc-100 text-zinc-500'} hover:text-brand`}`}>
             <Settings size={17} />
@@ -3294,7 +3298,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
 
           {activeTab === 'solicitacao-ajustes' && (
             <div className="max-w-7xl mx-auto text-left animate-in fade-in duration-300">
-              {pageHeader({ title: 'Solicitação de ajustes', icon: Bell, iconCls: 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400', meta: `${qtd(notificacoesAjustes.length, 'pedido', 'pedidos')} · ${qtd(Object.keys(groupedAjustes).length, 'cliente', 'clientes')}` })}
+              {pageHeader({ title: 'Solicitação de ajustes', icon: AlertTriangle, iconCls: 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400', meta: `${qtd(notificacoesAjustes.length, 'pedido', 'pedidos')} · ${qtd(Object.keys(groupedAjustes).length, 'cliente', 'clientes')}` })}
               {Object.keys(groupedAjustes).length === 0 ? emptyState('Nenhum pedido de ajuste pendente.') : (
                 <div className="space-y-4">
                   {Object.entries(groupedAjustes).map(([clienteId, group]) => clientGroup(`notif-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'pedido', 'pedidos'), (

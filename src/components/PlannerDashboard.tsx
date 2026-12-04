@@ -274,7 +274,7 @@ export default function DecupadorDashboard() {
       menu={[
         { id: 'fila', label: 'Fila de decupagem', icon: ListTodo, count: fila.length },
         { id: 'prontas', label: 'Pastas prontas', icon: FolderCheck },
-        ...(comoAdmin ? [] : [{ id: 'chat', label: 'Chat', icon: MessageSquare, count: chatNaoLidas }]),
+        ...(comoAdmin ? [] : [{ id: 'chat', label: 'Chat da equipe', icon: MessageSquare, count: chatNaoLidas, soIcone: true }]),
       ]}
       ativo={aba} onMenu={(id) => setAba(id as any)} theme={theme} alternarTema={alternar}
       comoAdmin={comoAdmin} onSair={() => supabase.auth.signOut().then(() => router.push('/'))} onAbrirNotificacao={abrirTarefa}>

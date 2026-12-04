@@ -297,7 +297,7 @@ export default function EditorDashboard() {
       menu={[
         { id: 'tarefas', label: 'Minhas tarefas', icon: ListTodo, count: fila.length },
         { id: 'entregues', label: 'Entregues', icon: CheckCircle2 },
-        ...(comoAdmin ? [] : [{ id: 'chat', label: 'Chat', icon: MessageSquare, count: chatNaoLidas }]),
+        ...(comoAdmin ? [] : [{ id: 'chat', label: 'Chat da equipe', icon: MessageSquare, count: chatNaoLidas, soIcone: true }]),
       ]}
       ativo={aba} onMenu={(id) => setAba(id as any)} theme={theme} alternarTema={alternar}
       comoAdmin={comoAdmin} onSair={() => supabase.auth.signOut().then(() => router.push('/'))} onAbrirNotificacao={abrirTarefa}>

@@ -21,6 +21,8 @@ import { Avatar } from '@/components/tarefa/campos'
 import { createClient } from '@/lib/supabase-browser'
 import { salvarMinhaFoto } from '@/actions/equipe'
 import SinoNotificacoes from '@/components/SinoNotificacoes'
+import { BotaoTopo } from '@/components/BotaoTopo'
+import { PresencaEquipe } from '@/components/PresencaEquipe'
 import { prepararFoto } from '@/lib/preparar-imagem'
 
 // ---------------------------------------------------------------------------
@@ -302,7 +304,7 @@ function ModalPaletas({ aberto, onFechar, paleta, onEscolher }: { aberto: boolea
 // Estrutura da tela: barra lateral + conteúdo
 // ---------------------------------------------------------------------------
 
-export type ItemMenu = { id: string; label: string; icon: any; count?: number }
+export type ItemMenu = { id: string; label: string; icon: any; count?: number; soIcone?: boolean } // soIcone: vai para a direita do topo, ao lado do sino
 
 export function TeamShell({ papel, nome, membroId, menu, ativo, onMenu, theme, alternarTema, comoAdmin, onSair, onAbrirNotificacao, children }: {
   papel: string; nome: string; membroId: string | null; menu: ItemMenu[]; ativo: string; onMenu: (id: string) => void
@@ -343,6 +345,10 @@ export function TeamShell({ papel, nome, membroId, menu, ativo, onMenu, theme, a
   const [paletasAbertas, setPaletasAbertas] = useState(false)
   const iconBtn = `w-9 h-9 inline-flex items-center justify-center rounded-[10px] transition-colors ${theme === 'dark' ? 'bg-zinc-800 text-zinc-300' : 'bg-zinc-100 text-zinc-500'}`
   const logo = <img src={theme === 'dark' ? '/logo-light.png' : '/logo-dark.png'} alt="Everton" className="h-9 w-auto object-contain" />
+  const menuAbas = menu.filter(it => !it.soIcone)
+  const botoesIcone = menu.filter(it => it.soIcone).map(it => (
+    <BotaoTopo key={it.id} icon={it.icon} label={it.label} count={it.count || 0} ativo={it.id === ativo} theme={theme} onClick={() => onMenu(it.id)} />
+  ))
   const botaoSair = comoAdmin
     ? <a href="/admin/dashboard" aria-label="Voltar ao painel admin" title="Voltar ao painel admin" className={`${iconBtn} hover:text-brand`}><LogOut size={17} /></a>
     : <button type="button" onClick={onSair} aria-label="Sair" title="Sair" className={`${iconBtn} hover:text-red-600`}><LogOut size={17} /></button>
@@ -358,11 +364,12 @@ export function TeamShell({ papel, nome, membroId, menu, ativo, onMenu, theme, a
   )
   return (
     <div className="flex flex-col h-[100dvh] bg-zinc-50 dark:bg-zinc-950 text-zinc-800 dark:text-zinc-100 font-sans overflow-hidden">
+      <PresencaEquipe />
       {/* TOPO (computador) */}
       <header className="hidden md:flex items-center gap-2 lg:gap-3 px-4 lg:px-8 h-16 shrink-0 border-b bg-white border-zinc-200 dark:bg-zinc-900 dark:border-zinc-800 relative z-[60]">
         <span className="shrink-0 mr-2 lg:mr-4">{logo}</span>
         <nav className="flex items-center gap-0.5 min-w-0">
-          {menu.map(it => {
+          {menuAbas.map(it => {
             const on = it.id === ativo
             return (
               <button key={it.id} type="button" onClick={() => onMenu(it.id)} title={it.label}
@@ -383,6 +390,7 @@ export function TeamShell({ papel, nome, membroId, menu, ativo, onMenu, theme, a
             </span>
           </span>
           {sino}
+          {botoesIcone}
           {botaoPaleta}
           {botaoTema}
           {botaoSair}
@@ -392,7 +400,7 @@ export function TeamShell({ papel, nome, membroId, menu, ativo, onMenu, theme, a
       {/* TOPO (celular) */}
       <header className="md:hidden h-14 shrink-0 flex items-center gap-3 px-4 bg-white dark:bg-zinc-900 border-b border-zinc-200 dark:border-zinc-800">
         {logo}
-        <div className="ml-auto flex items-center gap-2">{botaoFoto(34)}{sino}{botaoPaleta}{botaoTema}{botaoSair}</div>
+        <div className="ml-auto flex items-center gap-2">{botaoFoto(34)}{sino}{botoesIcone}{botaoPaleta}{botaoTema}{botaoSair}</div>
       </header>
       <input ref={fotoRef} type="file" accept="image/*" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) escolherFoto(f) }} />
 
@@ -403,7 +411,7 @@ export function TeamShell({ papel, nome, membroId, menu, ativo, onMenu, theme, a
       {/* BARRA INFERIOR (celular) */}
       <nav className="md:hidden fixed bottom-0 left-0 w-full z-[50] bg-white dark:bg-zinc-900 border-t border-zinc-200 dark:border-zinc-800 pb-[env(safe-area-inset-bottom)]">
         <div className="flex justify-around items-center px-2 pt-2 pb-3">
-          {menu.map(it => {
+          {menuAbas.map(it => {
             const on = it.id === ativo
             return (
               <button key={it.id} type="button" onClick={() => onMenu(it.id)} className={`flex flex-col items-center gap-1 min-w-16 text-[11px] font-medium transition-colors ${on ? 'text-brand' : 'text-zinc-500'}`}>
