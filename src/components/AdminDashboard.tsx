@@ -14,7 +14,9 @@ import { notificarClickUpChat, getClickUpTaskAndSubtasks, getClickUpTask } from 
 import { notificarWhatsApp, buscarGruposWhatsApp } from '@/actions/whatsapp'
 import { useAdminData } from '@/hooks/useAdminData'
 import { prontoParaPostar } from '@/lib/status-material'
-import { getDriveFolderFiles } from '@/actions/google'
+import { getDriveFolderFiles, getDriveFolderItems } from '@/actions/google'
+import { AnexadorInstrucao, ListaAnexos } from '@/components/AnexosInstrucao'
+import { separarAnexos, textoComAnexos, type AnexoInstrucao } from '@/lib/anexos-instrucao'
 import { createBatchFolders } from '@/actions/google-mutations'
 import { StorageWidget } from '@/components/StorageWidget'
 import ConversaMaterial, { enviarAnexos, type EnvioConversa, type MensagemConversa } from '@/components/ConversaMaterial'
@@ -25,6 +27,8 @@ import SinoNotificacoes, { marcarTarefaLida } from '@/components/SinoNotificacoe
 import ChatEquipe, { useChatNaoLidas } from '@/components/ChatEquipe'
 import { BotaoTopo } from '@/components/BotaoTopo'
 import { PresencaEquipe } from '@/components/PresencaEquipe'
+import { AgendaSemanal } from '@/components/AgendaSemanal'
+import { ConfigAgenda } from '@/components/ConfigAgenda'
 import { prepararFoto, comTipoCerto } from '@/lib/preparar-imagem'
 import { useState, useCallback, useEffect, useMemo, useRef, startTransition } from 'react'
 import { createPortal } from 'react-dom'
@@ -45,7 +49,7 @@ import {
   Upload, Bell, Eye, UploadCloud, CheckCircle2, ClipboardCheck,
   ListTodo, FileText, LayoutList, Archive, Edit3, Tag, Check, AlertCircle, Menu, Loader2, Activity, Settings,
   FileVideo, Image as ImageIcon, ChevronDown, PlayCircle, PenTool, Sun, Moon, Flame, AlertTriangle, GripVertical, List
-, Save, ChevronLeft, PieChart, Building2, Flag, Palette, SendHorizontal, CheckCheck, UserPlus, Clapperboard, Images, MoreHorizontal, Home, LogIn } from 'lucide-react'
+, Save, ChevronLeft, PieChart, Building2, Flag, Palette, SendHorizontal, CheckCheck, UserPlus, Clapperboard, Images, MoreHorizontal, Home, LogIn, FolderOpen, Paperclip, CalendarDays } from 'lucide-react'
 
 export interface Cliente { id: string; nome: string; telefone: string; token_magico: string; wpp_suporte?: string; ciclos_contratados?: number; logo_url?: string; cor_marca?: string; whatsapp_group_id?: string; }
 export interface EquipeMember { id: string; email: string; nome?: string; role: 'admin' | 'editor' | 'planner' | 'designer'; telegram_thread_id?: string; created_at?: string; foto_url?: string | null; whatsapp?: string | null; }
@@ -149,12 +153,12 @@ const getRawVideoUrl = (url: string) => {
 
 type PlanSub = 'analise' | 'aprovados' | 'decupagem' | 'problemas' | 'decupado' | 'manual'
 const PLAN_SUBS: { id: PlanSub; label: string; dot: string }[] = [
-  { id: 'analise', label: 'Roteiros em análise', dot: 'bg-pink-500' },
-  { id: 'aprovados', label: 'Roteiros aprovados', dot: 'bg-orange-500' },
+  { id: 'manual', label: 'Para produzir', dot: 'bg-zinc-400' },
+  { id: 'analise', label: 'Em análise', dot: 'bg-pink-500' },
+  { id: 'aprovados', label: 'Aprovados', dot: 'bg-green-500' },
   { id: 'decupagem', label: 'Em decupagem', dot: 'bg-blue-500' },
   { id: 'problemas', label: 'Problemas', dot: 'bg-red-500' },
   { id: 'decupado', label: 'Material decupado', dot: 'bg-purple-500' },
-  { id: 'manual', label: 'Criação manual', dot: 'bg-zinc-400' },
 ]
 
 type RelSub = 'resumo' | 'equipe' | 'clientes' | 'atrasos'
@@ -358,8 +362,12 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     cleanText = cleanText.replace(/\[\/DESIGNER\]/g, '');
 
     const urlRegex = /(https?:\/\/[^\s]+)/g;
-    const parts = cleanText.split(urlRegex);
+    // Anexos ([ANEXO:...]) viram miniatura/player/botão no lugar onde foram gravados
+    const parts = cleanText.split(/(\[ANEXO:[^\]]+\])/g).flatMap(p => p.startsWith('[ANEXO:') ? [p] : p.split(urlRegex));
     return parts.map((part, i) => {
+      if (part.startsWith('[ANEXO:')) {
+        return <ListaAnexos key={i} anexos={separarAnexos(part).anexos} dark={theme === 'dark'} />;
+      }
       if (part.match(urlRegex)) {
         return (
           <a key={i} href={part} target="_blank" rel="noopener noreferrer" className="text-blue-500 hover:underline break-normal">
@@ -412,7 +420,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const [editingMembro, setEditingMembro] = useState<MembroComNome | null>(null);
   const [isMembroModalOpen, setIsMembroModalOpen] = useState(false);
   const [membroBusca, setMembroBusca] = useState('');
-  const [activeTab, setActiveTabState] = useState<'geral' | 'planejamento' | 'cadastro-clientes' | 'equipe' | 'solicitacao-ajustes' | 'materiais-aprovacao' | 'materiais-aprovados' | 'relatorios' | 'cores-tema' | 'chat-equipe'>('geral')
+  const [activeTab, setActiveTabState] = useState<'geral' | 'planejamento' | 'cadastro-clientes' | 'equipe' | 'solicitacao-ajustes' | 'materiais-aprovacao' | 'materiais-aprovados' | 'relatorios' | 'cores-tema' | 'chat-equipe' | 'agenda-google' | 'edicao'>('geral')
   // Subpáginas de Planejamento e Relatórios (cada etapa/bloco abre na sua própria página)
   const [planSub, setPlanSubState] = useState<PlanSub>('analise')
   const [relSub, setRelSubState] = useState<RelSub>('resumo')
@@ -474,6 +482,13 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const [adminFeedbackPlanner, setAdminFeedbackPlanner] = useState('')
   const [adminFeedbackEditor, setAdminFeedbackEditor] = useState('')
   const [adminFeedbackDesigner, setAdminFeedbackDesigner] = useState('')
+  // Anexos (fotos, arquivos, áudios) das instruções do Delegar e do Resolver problema
+  const [anexosPlanner, setAnexosPlanner] = useState<AnexoInstrucao[]>([])
+  const [anexosEditor, setAnexosEditor] = useState<AnexoInstrucao[]>([])
+  const [anexosDesigner, setAnexosDesigner] = useState<AnexoInstrucao[]>([])
+  const [anexosResolver, setAnexosResolver] = useState<AnexoInstrucao[]>([])
+  const [anexosOcupado, setAnexosOcupado] = useState(false)
+  const listaAnexosTexto = (a: AnexoInstrucao[]) => a.length ? `\n\n*📎 ANEXOS:*\n${a.map(x => `${x.nome}: ${x.url}`).join('\n')}` : '';
   const [delegationDeadline, setDelegationDeadline] = useState('') // Para Planner
   const [delegationDeadlineEditor, setDelegationDeadlineEditor] = useState('')
   const [delegationDeadlineDesigner, setDelegationDeadlineDesigner] = useState('')
@@ -731,6 +746,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const [currentSlide, setCurrentSlide] = useState(0);
   const [expandedCapaLinks, setExpandedCapaLinks] = useState<string[]>([]);
   const [isExpandingFolder, setIsExpandingFolder] = useState(false);
+  const [expandedCapaNomes, setExpandedCapaNomes] = useState<string[]>([]); // nome de cada arquivo da pasta (mesma ordem dos links)
   const [emblaRef, emblaApi] = useEmblaCarousel({ loop: true, skipSnaps: false });
 
   // Sincronizar slide atual com o Embla
@@ -744,6 +760,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   // LÓGICA DE EXPANSÃO DE PASTA: Transforma link de pasta em lista de arquivos
   useEffect(() => {
     const expandFolder = async () => {
+      setExpandedCapaNomes([]);
       if (!previewUrl) {
         setExpandedCapaLinks([]);
         return;
@@ -754,9 +771,10 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       if (folderMatch?.[1]) {
         setIsExpandingFolder(true);
         try {
-          const files = await getDriveFolderFiles(folderMatch[1]);
-          if (files && files.length > 0) {
-            setExpandedCapaLinks(files);
+          const itens = await getDriveFolderItems(folderMatch[1]);
+          if (itens && itens.length > 0) {
+            setExpandedCapaLinks(itens.map(a => a.url));
+            setExpandedCapaNomes(itens.map(a => a.nome));
           } else {
             setExpandedCapaLinks([previewUrl]);
           }
@@ -1221,6 +1239,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     setSelectedMaterial(m);
     setResolveLinkBruto(m.link_bruto || '');
     setResolveText('');
+    setAnexosResolver([]);
 
     // Automação: tenta extrair o ID do autor do feedback para saber para quem devolver
     const match = m.feedback?.match(/\[ID:([^\]]+)\]/);
@@ -1254,7 +1273,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   };
 
   const handleResolveIssue = async () => {
-    if (!selectedMaterial || !resolveText) return toast.error("Escreva a instrução/resolução!");
+    if (!selectedMaterial || (!resolveText.trim() && !anexosResolver.length)) return toast.error("Escreva a instrução/resolução!");
+    if (anexosOcupado) return toast.error("Espere os anexos terminarem de enviar (ou pare a gravação).");
     setLoading(true);
 
     const newStatus = resolveType === 'planner' ? 'planejamento' : 'em_edicao';
@@ -1263,7 +1283,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       status: newStatus,
       // A instrução nova entra no fim (com data), sem apagar as anteriores; vai só para quem foi escolhido
       feedback_admin: (() => {
-        const corpo = `${marcaData()}${resolveText.trim()}`;
+        const corpo = `${marcaData()}${textoComAnexos(resolveText, anexosResolver)}`;
         const tag = resolveType === 'editor' && notifyTarget === 'editor' ? 'EDITOR' : resolveType === 'editor' && notifyTarget === 'designer' ? 'DESIGNER' : null;
         const nova = `${tag ? `[${tag}]\n${corpo}\n[/${tag}]` : corpo}${currentUserId ? `\n\n[ID:${currentUserId}]` : ''}`;
         return selectedMaterial.feedback_admin ? `${selectedMaterial.feedback_admin}\n\n---\n\n${nova}` : nova;
@@ -1286,7 +1306,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     if (!error) {
       toast.success(resolveType === 'planner' ? "Devolvido ao Decupador!" : "Reenviado à Produção!");
 
-      const msgResolvido = `🔔 PROBLEMA RESOLVIDO\n\n**${selectedMaterial.cliente?.nome}**\n${selectedMaterial.titulo}\n\n📝 INSTRUÇÃO: ${resolveText}`;
+      const msgResolvido = `🔔 PROBLEMA RESOLVIDO\n\n**${selectedMaterial.cliente?.nome}**\n${selectedMaterial.titulo}\n\n📝 INSTRUÇÃO: ${resolveText}${listaAnexosTexto(anexosResolver)}`;
 
       if (resolveType === 'planner') {
         const p = membros.find(x => x.id === selectedMaterial.planner_id);
@@ -1662,6 +1682,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     if (delegationType === 'planner' && !selectedPlannerId) return toast.error("Selecione um Decupador!");
     if (delegationType === 'editor' && !selectedEditorId && !selectedDesignerId) return toast.error("Selecione pelo menos um Editor ou Designer!");
     if (selectedItemsToDelegate.length === 0) return toast.error("Selecione pelo menos 1 material!");
+    if (anexosOcupado) return toast.error("Espere os anexos terminarem de enviar (ou pare a gravação).");
     setLoading(true);
 
     const isAjusteDelegation = materiais.find(m => selectedItemsToDelegate.includes(m.id))?.status === 'ajustes';
@@ -1702,14 +1723,17 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       let individualUpdate: any = { ...updateData };
       
       let newFeedbackParts: string[] = [];
-      if (delegationType === 'planner' && adminFeedbackPlanner.trim() !== '') {
-        newFeedbackParts.push(currentUserId ? `${marcaData()}${adminFeedbackPlanner}\n\n[ID:${currentUserId}]` : `${marcaData()}${adminFeedbackPlanner}`);
+      const instrPlanner = textoComAnexos(adminFeedbackPlanner, anexosPlanner);
+      const instrEditor = textoComAnexos(adminFeedbackEditor, anexosEditor);
+      const instrDesigner = textoComAnexos(adminFeedbackDesigner, anexosDesigner);
+      if (delegationType === 'planner' && instrPlanner !== '') {
+        newFeedbackParts.push(currentUserId ? `${marcaData()}${instrPlanner}\n\n[ID:${currentUserId}]` : `${marcaData()}${instrPlanner}`);
       } else if (delegationType === 'editor') {
-        if (selectedEditorId && adminFeedbackEditor.trim() !== '') {
-          newFeedbackParts.push(`[EDITOR]\n${marcaData()}${adminFeedbackEditor}\n[/EDITOR]${currentUserId ? `\n\n[ID:${currentUserId}]` : ''}`);
+        if (selectedEditorId && instrEditor !== '') {
+          newFeedbackParts.push(`[EDITOR]\n${marcaData()}${instrEditor}\n[/EDITOR]${currentUserId ? `\n\n[ID:${currentUserId}]` : ''}`);
         }
-        if (selectedDesignerId && adminFeedbackDesigner.trim() !== '') {
-          newFeedbackParts.push(`[DESIGNER]\n${marcaData()}${adminFeedbackDesigner}\n[/DESIGNER]${currentUserId ? `\n\n[ID:${currentUserId}]` : ''}`);
+        if (selectedDesignerId && instrDesigner !== '') {
+          newFeedbackParts.push(`[DESIGNER]\n${marcaData()}${instrDesigner}\n[/DESIGNER]${currentUserId ? `\n\n[ID:${currentUserId}]` : ''}`);
         }
       }
 
@@ -1770,19 +1794,19 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       const tituloOrQuantidade = selectedItemsToDelegate.length > 1 ? `🔢 ${selectedItemsToDelegate.length} MATERIAIS` : (firstItem?.titulo || 'DIVERSOS');
 
       if (delegationType === 'planner') {
-        const instrucaoMsgPlanner = adminFeedbackPlanner ? `\n\n*📝 INSTRUÇÃO:*\n${adminFeedbackPlanner}` : '';
+        const instrucaoMsgPlanner = (adminFeedbackPlanner ? `\n\n*📝 INSTRUÇÃO:*\n${adminFeedbackPlanner}` : '') + listaAnexosTexto(anexosPlanner);
         const mPlanner = membros.find(m => m.id === selectedPlannerId);
         const msgPlanner = `🔔 NOVA TAREFA: DECUPAGEM\n\n*${clienteNome}*\n${tituloOrQuantidade}${instrucaoMsgPlanner}`;
         await notificarClickUpChat(msgPlanner, (mPlanner as any)?.telegram_thread_id);
       } else {
         if (selectedEditorId) {
-          const instrucaoMsgEditor = adminFeedbackEditor ? `\n\n*📝 INSTRUÇÃO:*\n${adminFeedbackEditor}` : '';
+          const instrucaoMsgEditor = (adminFeedbackEditor ? `\n\n*📝 INSTRUÇÃO:*\n${adminFeedbackEditor}` : '') + listaAnexosTexto(anexosEditor);
           const mEditor = membros.find(m => m.id === selectedEditorId);
           const msgEditor = `🎬 NOVA TAREFA: EDIÇÃO\n\n*${clienteNome}*\n${tituloOrQuantidade}${instrucaoMsgEditor}`;
           await notificarClickUpChat(msgEditor, (mEditor as any)?.telegram_thread_id);
         }
         if (selectedDesignerId) {
-          const instrucaoMsgDesigner = adminFeedbackDesigner ? `\n\n*📝 INSTRUÇÃO:*\n${adminFeedbackDesigner}` : '';
+          const instrucaoMsgDesigner = (adminFeedbackDesigner ? `\n\n*📝 INSTRUÇÃO:*\n${adminFeedbackDesigner}` : '') + listaAnexosTexto(anexosDesigner);
           const mDesigner = membros.find(m => m.id === selectedDesignerId);
           const msgDesigner = `🎨 NOVA TAREFA: DESIGN\n\n*${clienteNome}*\n${tituloOrQuantidade}${instrucaoMsgDesigner}`;
           await notificarClickUpChat(msgDesigner, (mDesigner as any)?.telegram_thread_id);
@@ -1793,6 +1817,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       setAdminFeedbackPlanner('');
       setAdminFeedbackEditor('');
       setAdminFeedbackDesigner('');
+      setAnexosPlanner([]); setAnexosEditor([]); setAnexosDesigner([]);
       setDelegationDeadline('');
       setSelectedPlannerId('');
       setSelectedEditorId('');
@@ -1887,7 +1912,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       setIsImportModalOpen(false);
       setPlannerTaskId(''); loadData();
       setCreateDriveFolders(false); setParentFolderUrl('');
-      toast.success(`${novos.length} Guias importados com status [Roteiro em Análise] para a aba de Planejamento!`);
+      toast.success(`${novos.length} Guias importados com status [Roteiro em Análise] para a aba Planner!`);
     } catch (err) { toast.error("Erro na comunicação com o ClickUp."); } finally { setLoading(false) }
   }
 
@@ -2167,7 +2192,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const initials = (nome?: string) => (nome || '?').split(' ').filter(Boolean).slice(0, 2).map(p => p[0]).join('').toUpperCase();
   // Avatares dos responsáveis. A ordem dos ids segue AVATAR_ROLES (planner, editor, designer);
   // quem acumula papéis aparece uma vez só, com todos os papéis no tooltip.
-  const AVATAR_ROLES = ['Planner', 'Editor', 'Designer'];
+  const AVATAR_ROLES = ['Decupador', 'Editor', 'Designer'];
   const avatars = (ids: (string | null | undefined)[], center = false) => {
     const roles = new Map<string, string[]>();
     ids.forEach((id, i) => { if (id) roles.set(id, [...(roles.get(id) || []), AVATAR_ROLES[i] || '']); });
@@ -2184,21 +2209,27 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
 
   // Contadores do fluxo por cliente/ciclo (substituem as pílulas coloridas ao lado do nome)
   const PIPELINE = [
-    { key: 'edicao', label: 'Produção', full: 'em produção', dot: 'bg-blue-500' },
-    { key: 'revisao', label: 'Aprovação', full: 'para aprovação', dot: 'bg-purple-500' },
+    { key: 'roteiro', label: 'Roteiros', full: 'em roteiro', dot: 'bg-pink-500' },
+    { key: 'decupagem', label: 'Decupagem', full: 'em decupagem', dot: 'bg-indigo-500' },
+    { key: 'producao', label: 'Produção', full: 'em produção', dot: 'bg-blue-500' },
+    { key: 'revisao', label: 'Validação', full: 'em validação', dot: 'bg-purple-500' },
+    { key: 'portal', label: 'Portal', full: 'no portal do cliente', dot: 'bg-amber-500' },
     { key: 'ajustes', label: 'Ajustes', full: 'com ajuste', dot: 'bg-red-500' },
-    { key: 'video', label: 'Postar', full: 'para postar', dot: 'bg-green-500' },
-    { key: 'roteiro', label: 'Roteiros', full: 'roteiros aprovados', dot: 'bg-orange-500' },
+    { key: 'aprovado', label: 'Aprovados', full: 'aprovados', dot: 'bg-green-500' },
   ] as const;
   type PipelineCounts = Record<(typeof PIPELINE)[number]['key'], number>;
+  // Mesma regra da faixa de etapas do topo do Início, para os números baterem
   const countPipeline = (itens: Material[]): PipelineCounts => {
-    const c: PipelineCounts = { edicao: 0, revisao: 0, ajustes: 0, video: 0, roteiro: 0 };
+    const c: PipelineCounts = { roteiro: 0, decupagem: 0, producao: 0, revisao: 0, portal: 0, ajustes: 0, aprovado: 0 };
     itens.forEach(i => {
-      if (i.status === 'em_edicao') c.edicao++;
-      if (i.status === 'revisao') c.revisao++;
-      if (i.status === 'ajustes') c.ajustes++;
-      if (i.status === 'aprovado' || i.status === 'post_aprovado') { if (prontoParaPostar(i)) c.video++; else c.roteiro++; }
-      if (i.status === 'roteiro_aprovado') c.roteiro++;
+      if (i.status === 'concluido') return;
+      if (['analise_roteiro', 'roteiro_pendente'].includes(i.status)) c.roteiro++;
+      else if (['planejamento', 'em_organizacao', 'faltando_material', 'verificar_material'].includes(i.status)) c.decupagem++;
+      else if (['organizado', 'em_edicao'].includes(i.status)) c.producao++;
+      else if (i.status === 'revisao') c.revisao++;
+      else if (i.status === 'pendente') c.portal++;
+      else if (i.status === 'ajustes') c.ajustes++;
+      else if (['aprovado', 'roteiro_aprovado', 'post_aprovado'].includes(i.status)) c.aprovado++;
     });
     return c;
   };
@@ -2242,12 +2273,14 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const abrirContagem = (key: (typeof PIPELINE)[number]['key'], clienteId: string) => {
     if (key === 'ajustes') irParaPaginaEtapa('ajustes', clienteId);
     else if (key === 'revisao') irParaPaginaEtapa('aprovacao', clienteId);
-    else if (key === 'video') irParaPaginaEtapa('prontos', clienteId);
-    else if (key === 'edicao') filtrarInicio('emEdicao', clienteId);
-    else filtrarInicio('roteirosAprovados', clienteId);
+    else if (key === 'roteiro') filtrarInicio('roteiros', clienteId);
+    else if (key === 'decupagem') filtrarInicio('decupagem', clienteId);
+    else if (key === 'producao') filtrarInicio('producao', clienteId);
+    else if (key === 'portal') filtrarInicio('portal', clienteId);
+    else filtrarInicio('aprovados', clienteId);
   };
 
-  const PIPELINE_GRID = 'md:grid md:grid-cols-[repeat(5,80px)] md:items-center md:shrink-0';
+  const PIPELINE_GRID = 'md:grid md:grid-cols-[repeat(7,80px)] md:items-center md:shrink-0';
   // Desktop: colunas fixas, alinhadas com o cabeçalho. Zero vira um traço apagado, então nada muda de lugar.
   // Com clienteId, cada número vira botão que leva aos itens daquele cliente.
   const pipelineCols = (c: PipelineCounts, clienteId?: string) => (
@@ -2850,7 +2883,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       })}
     </div>
   );
-  const configAtivo = ['cadastro-clientes', 'equipe', 'relatorios', 'cores-tema'].includes(activeTab);
+  const configAtivo = ['cadastro-clientes', 'equipe', 'relatorios', 'cores-tema', 'agenda-google'].includes(activeTab);
 
   // ===== Configurações: uma página com abas (Clientes, Equipe, Relatórios, Cores do tema) =====
   const CONFIG_TABS: { id: typeof activeTab; label: string; icon: any }[] = [
@@ -2858,6 +2891,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     { id: 'equipe', label: 'Equipe', icon: Users },
     { id: 'relatorios', label: 'Relatórios', icon: Activity },
     { id: 'cores-tema', label: 'Cores do tema', icon: Palette },
+    { id: 'agenda-google', label: 'Agenda do Google', icon: CalendarDays },
   ];
   // Mesmo formato de chamada do pageHeader: o título vira a aba ativa e meta/ações ficam na linha das abas
   const configHeader = ({ meta, actions }: { title?: string; icon?: any; iconCls?: string; meta?: string; crumb?: string; actions?: React.ReactNode }) => (
@@ -2866,7 +2900,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
         <span className="w-12 h-12 rounded-xl inline-flex items-center justify-center shrink-0 bg-brand-soft text-brand"><Settings size={22} /></span>
         <div className="min-w-0">
           <h1 className="text-2xl font-medium tracking-tight">Configurações</h1>
-          <p className="text-[13px] text-zinc-500 mt-0.5">Clientes, equipe, relatórios e aparência do sistema</p>
+          <p className="text-[13px] text-zinc-500 mt-0.5">Clientes, equipe, relatórios, aparência e agenda do sistema</p>
         </div>
       </div>
       <div className={`flex gap-1 overflow-x-auto no-scrollbar border-b ${tc.borderStrong}`}>
@@ -2941,7 +2975,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
         <nav className={`flex-1 ${isSidebarCollapsed ? 'px-2' : 'px-4'} space-y-0.5 overflow-y-auto pb-4 custom-scrollbar`}>
           {!isSidebarCollapsed && <p className="px-2.5 text-[11px] font-semibold text-zinc-400 tracking-wider uppercase mb-2 mt-1">Fluxo de trabalho</p>}
           {navItem('geral', 'Início', Home)}
-          {navGroup('planejamento', 'Planejamento', ListTodo, PLAN_SUBS.map(s => ({ ...s, count: planCounts[s.id], danger: s.id === 'problemas' })), planSub, totalPlanejamento)}
+          {navGroup('planejamento', 'Planner', ListTodo, PLAN_SUBS.map(s => ({ ...s, count: planCounts[s.id], danger: s.id === 'problemas' })), planSub, totalPlanejamento)}
+          {navItem('edicao', 'Edição', Clapperboard)}
           {navItem('materiais-aprovacao', 'Aprovação interna', ClipboardCheck, filaMateriaisAprovacao.length, 'bg-brand-soft text-brand')}
           {navItem('materiais-aprovados', 'Prontos para postar', CheckCircle2, filaMateriaisAprovados.length, 'bg-green-50 text-green-600 dark:bg-green-900/30 dark:text-green-400')}
 
@@ -2950,6 +2985,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
           {navItem('equipe', 'Equipe', ShieldCheck)}
           {navGroup('relatorios', 'Relatórios', Activity, REL_SUBS.map(s => ({ ...s, count: s.id === 'atrasos' ? relatorioData.totalAtrasos : 0, danger: true })), relSub)}
           {navItem('cores-tema', 'Cores do tema', Palette)}
+          {navItem('agenda-google', 'Agenda do Google', CalendarDays)}
         </nav>
 
         {/* RODAPÉ DA SIDEBAR */}
@@ -2968,7 +3004,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
         <div className="flex justify-around items-center px-2 pt-2 pb-3">
           {([
             ['geral', 'Início', Home, 0],
-            ['planejamento', 'Plano', ListTodo, 0],
+            ['planejamento', 'Planner', ListTodo, 0],
             ['materiais-aprovacao', 'Aprovar', ClipboardCheck, filaMateriaisAprovacao.length],
             ['materiais-aprovados', 'Prontos', CheckCircle2, filaMateriaisAprovados.length],
           ] as const).map(([id, label, Icon, count]) => {
@@ -2999,14 +3035,15 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
         <nav className="flex items-center gap-0.5 min-w-0">
           {topLink('geral', 'Início', Home)}
           {topDropdown('planejamento',
-            <button type="button" title="Planejamento" className={`inline-flex items-center gap-2 px-3 py-2 rounded-[10px] text-[13.5px] font-medium whitespace-nowrap transition-colors ${activeTab === 'planejamento' ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+            <button type="button" title="Planner" className={`inline-flex items-center gap-2 px-3 py-2 rounded-[10px] text-[13.5px] font-medium whitespace-nowrap transition-colors ${activeTab === 'planejamento' ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
               <ListTodo size={17} className={activeTab === 'planejamento' ? '' : 'text-zinc-400'} />
-              <span className="hidden xl:inline">Planejamento</span>
+              <span className="hidden xl:inline">Planner</span>
               {totalPlanejamento ? <span className={`text-[11px] px-1.5 py-px rounded-md font-semibold ${activeTab === 'planejamento' ? 'bg-white text-brand' : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'}`}>{totalPlanejamento}</span> : null}
               <ChevronDown size={14} className={`transition-transform ${topMenuOpen === 'planejamento' ? 'rotate-180' : ''}`} />
             </button>,
             PLAN_SUBS.map(s => dropdownItem(s.label, () => setActiveTab('planejamento', s.id), { dot: s.dot, count: planCounts[s.id], on: activeTab === 'planejamento' && planSub === s.id }))
           )}
+          {topLink('edicao', 'Edição', Clapperboard)}
           {topLink('materiais-aprovacao', 'Aprovação interna', ClipboardCheck, filaMateriaisAprovacao.length, 'Aprovação')}
           {topLink('materiais-aprovados', 'Prontos para postar', CheckCircle2, filaMateriaisAprovados.length, 'Prontos')}
         </nav>
@@ -3034,7 +3071,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             const sub = PLAN_SUBS.find(s => s.id === planSub)!;
             const planIcons: Record<PlanSub, { icon: any; cls: string; meta: string }> = {
               analise: { icon: FileText, cls: 'bg-pink-50 text-pink-600 dark:bg-pink-900/20 dark:text-pink-400', meta: `${qtd(filaAnaliseRoteiro.length, 'roteiro', 'roteiros')} · ${qtd(Object.keys(groupedAnaliseRoteiro).length, 'cliente', 'clientes')}` },
-              aprovados: { icon: CheckCircle2, cls: 'bg-orange-50 text-orange-600 dark:bg-orange-900/20 dark:text-orange-400', meta: `${qtd(filaRoteirosAprovados.length, 'roteiro', 'roteiros')} · ${qtd(Object.keys(groupedRoteiros).length, 'cliente', 'clientes')}` },
+              aprovados: { icon: CheckCircle2, cls: 'bg-green-50 text-green-600 dark:bg-green-900/20 dark:text-green-400', meta: `${qtd(filaRoteirosAprovados.length, 'roteiro', 'roteiros')} · ${qtd(Object.keys(groupedRoteiros).length, 'cliente', 'clientes')}` },
               decupagem: { icon: Folder, cls: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400', meta: `${qtd(filaEmDecupagem.length, 'tarefa', 'tarefas')} · ${qtd(Object.keys(groupedEmDecupagem).length, 'cliente', 'clientes')}` },
               problemas: { icon: AlertCircle, cls: 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400', meta: `${qtd(filaProblemasDecupagem.length, 'tarefa', 'tarefas')} · ${qtd(Object.keys(groupedProblemasDecupagem).length, 'cliente', 'clientes')}` },
               decupado: { icon: Folder, cls: 'bg-purple-50 text-purple-600 dark:bg-purple-900/20 dark:text-purple-400', meta: `${qtd(filaProducaoPronta.length, 'tarefa', 'tarefas')} · ${qtd(Object.keys(groupedProducao).length, 'cliente', 'clientes')}` },
@@ -3054,7 +3091,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             return (
               <div className="max-w-7xl mx-auto text-left animate-in fade-in duration-300">
                 {pageHeader({
-                  title: sub.label, icon: head.icon, iconCls: head.cls, meta: head.meta, crumb: 'Planejamento',
+                  title: sub.label, icon: head.icon, iconCls: head.cls, meta: head.meta, crumb: 'Planner',
                   actions: <>
                     <IconAction icon={RefreshCw} label="Sincronizar com o ClickUp" loading={syncing} onClick={syncWithClickUp} />
                     <button onClick={() => setIsImportModalOpen(true)} className={btnInk}><Download size={16} /> Importar do ClickUp</button>
@@ -3123,7 +3160,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                           </div>
                         );
                       })
-                    ), 'bg-orange-500'))}
+                    ), 'bg-green-500'))}
                   </div>
                 ))}
 
@@ -3411,6 +3448,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 meta: `${qtd(Object.keys(groupedVisaoGeral).length, 'cliente', 'clientes')} ${showArchived ? 'com materiais arquivados' : 'ativos'}`,
               })}
 
+              {!showArchived && <AgendaSemanal theme={theme} onConfigurar={() => setActiveTab('agenda-google')} />}
+
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
                 {[
                   { label: 'Pendentes', val: metrics.pendentes, icon: Clock, cls: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400', go: () => filtrarInicio('pendentes'), dica: 'Ver o que está pendente com o cliente' },
@@ -3427,36 +3466,12 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 ))}
               </div>
 
-              {/* FLUXO OPERACIONAL: etapas em sequência; clique leva para a página da etapa */}
-              {/* Etapas em uma faixa fina, sem caixa de gargalo */}
-              <div className={`${tc.bgCard} px-2 py-1.5 rounded-xl border ${tc.borderStrong} flex gap-1 overflow-x-auto no-scrollbar`}>
-                {pipeline.map((node) => {
-                  const target: Record<string, () => void> = {
-                    roteiro: () => filtrarInicio('roteiros'),
-                    decupagem: () => filtrarInicio('decupagem'),
-                    producao: () => filtrarInicio('producao'),
-                    revisao: () => irParaPaginaEtapa('aprovacao'),
-                    cliente: () => filtrarInicio('portal'),
-                    ajustes: () => irParaPaginaEtapa('ajustes'),
-                    aprovado: () => filtrarInicio('aprovados'),
-                  };
-                  const go = target[node.id];
-                  return (
-                    <button key={node.id} type="button" disabled={!go} onClick={() => go?.()} title={go ? `Ver ${node.label.toLowerCase()}` : undefined} className={`flex-1 min-w-[120px] flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left transition-colors ${go ? (theme === 'dark' ? 'hover:bg-zinc-800' : 'hover:bg-zinc-100') : 'cursor-default'}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${node.bg}`} />
-                      <span className="text-[13px] whitespace-nowrap">{node.label}</span>
-                      <span className={`ml-auto text-[13px] font-semibold ${node.color}`}>{node.count}</span>
-                    </button>
-                  );
-                })}
-              </div>
-
               <div className="space-y-4">
                 {showArchived && <StorageWidget materiais={materiais} theme={theme} />}
 
                 {/* FILTROS RÁPIDOS + BUSCA */}
                 <div id="lista-inicio" className="flex flex-col md:flex-row md:items-center gap-3 scroll-mt-24">
-                  <h2 className="text-lg font-semibold">{showArchived ? 'Concluídas' : 'Fluxo de aprovação'}</h2>
+                  <h2 className="text-lg font-semibold">{showArchived ? 'Concluídas' : 'Visão geral'}</h2>
                   {!showArchived && filtroEtapa && (
                     <span className="inline-flex items-center gap-1.5 self-start md:self-auto h-7 pl-2.5 pr-1 rounded-full text-[12.5px] font-medium bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft">
                       {filtroEtapa.label}{filtroEtapa.clienteId ? ` · ${clientes.find(c => c.id === filtroEtapa.clienteId)?.nome || 'cliente'}` : ''}
@@ -3892,6 +3907,22 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             );
           })()}
           {/* ABA: CORES DO TEMA (seletor universal de cores) */}
+          {/* ABA: EDIÇÃO (por enquanto só a aba; o conteúdo ainda vai ser definido) */}
+          {activeTab === 'edicao' && (
+            <div className="max-w-7xl mx-auto text-left animate-in fade-in duration-300">
+              {pageHeader({ title: 'Edição', icon: Clapperboard, meta: 'Em breve' })}
+              {emptyState('Esta área ainda está sendo preparada.')}
+            </div>
+          )}
+
+          {/* ABA: AGENDA DO GOOGLE (configuração da chave de API) */}
+          {activeTab === 'agenda-google' && (
+            <div className="max-w-7xl mx-auto text-left animate-in fade-in duration-300">
+              {configHeader({ meta: 'Mostra a agenda da semana no Início. Só leitura: nada é criado ou alterado no Google.' })}
+              <ConfigAgenda theme={theme} />
+            </div>
+          )}
+
           {activeTab === 'cores-tema' && (() => {
             const same = (a: BrandColors, b: BrandColors) => a.soft.toLowerCase() === b.soft.toLowerCase() && a.brand.toLowerCase() === b.brand.toLowerCase() && a.ink.toLowerCase() === b.ink.toLowerCase();
             const picker = (key: keyof BrandColors, label: string, desc: string) => (
@@ -3953,7 +3984,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                     <h3 className="text-[15px] font-semibold mb-3.5">Prévia</h3>
                     <div className={`border ${tc.borderStrong} rounded-xl overflow-hidden flex h-[300px] ${tc.bgApp}`}>
                       <div className={`w-40 ${tc.bgCard} border-r ${tc.borderStrong} p-3 space-y-0.5`}>
-                        {[[LayoutDashboard, 'Visão geral', true], [ListTodo, 'Planejamento'], [ClipboardCheck, 'Aprovação'], [Bell, 'Ajustes']].map(([Ic, l, a]: any) => (
+                        {[[LayoutDashboard, 'Visão geral', true], [ListTodo, 'Planner'], [ClipboardCheck, 'Aprovação'], [Bell, 'Ajustes']].map(([Ic, l, a]: any) => (
                           <div key={l} className={`flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs ${a ? 'bg-brand-soft text-brand font-medium' : 'text-zinc-500'}`}><Ic size={14} className={a ? 'text-brand' : 'text-zinc-400'} />{l}</div>
                         ))}
                       </div>
@@ -4403,19 +4434,28 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               )}
 
               {delegationType === 'planner' ? (
-                <textarea className={`w-full py-3 px-4 ${theme === 'dark' ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'} border rounded-2xl font-bold outline-none text-sm min-h-[80px] transition-colors resize-none`} placeholder="Instruções para o Decupador..." value={adminFeedbackPlanner} onChange={e => setAdminFeedbackPlanner(e.target.value)} />
+                <div className="space-y-2">
+                  <textarea className={`w-full py-3 px-4 ${theme === 'dark' ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'} border rounded-2xl font-bold outline-none text-sm min-h-[80px] transition-colors resize-none`} placeholder="Instruções para o Decupador..." value={adminFeedbackPlanner} onChange={e => setAdminFeedbackPlanner(e.target.value)} />
+                  <AnexadorInstrucao anexos={anexosPlanner} onChange={setAnexosPlanner} onOcupado={setAnexosOcupado} dark={theme === 'dark'} />
+                </div>
               ) : (
                 <div className="flex flex-col gap-3 w-full">
                   {selectedEditorId && (
-                    <textarea className={`w-full py-3 px-4 ${theme === 'dark' ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'} border rounded-2xl font-bold outline-none text-sm min-h-[80px] transition-colors resize-none`} placeholder="Instruções para o Editor..." value={adminFeedbackEditor} onChange={e => setAdminFeedbackEditor(e.target.value)} />
+                    <div className="space-y-2">
+                      <textarea className={`w-full py-3 px-4 ${theme === 'dark' ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'} border rounded-2xl font-bold outline-none text-sm min-h-[80px] transition-colors resize-none`} placeholder="Instruções para o Editor..." value={adminFeedbackEditor} onChange={e => setAdminFeedbackEditor(e.target.value)} />
+                      <AnexadorInstrucao anexos={anexosEditor} onChange={setAnexosEditor} onOcupado={setAnexosOcupado} dark={theme === 'dark'} />
+                    </div>
                   )}
                   {selectedDesignerId && (
-                    <textarea className={`w-full py-3 px-4 ${theme === 'dark' ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'} border rounded-2xl font-bold outline-none text-sm min-h-[80px] transition-colors resize-none`} placeholder="Instruções para o Designer..." value={adminFeedbackDesigner} onChange={e => setAdminFeedbackDesigner(e.target.value)} />
+                    <div className="space-y-2">
+                      <textarea className={`w-full py-3 px-4 ${theme === 'dark' ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'} border rounded-2xl font-bold outline-none text-sm min-h-[80px] transition-colors resize-none`} placeholder="Instruções para o Designer..." value={adminFeedbackDesigner} onChange={e => setAdminFeedbackDesigner(e.target.value)} />
+                      <AnexadorInstrucao anexos={anexosDesigner} onChange={setAnexosDesigner} onOcupado={setAnexosOcupado} dark={theme === 'dark'} />
+                    </div>
                   )}
                 </div>
               )}
             </div>
-            <button onClick={handleDelegarItems} disabled={loading || selectedItemsToDelegate.length === 0} className="w-full py-4 bg-brand hover:brightness-90 text-white rounded-2xl font-semibold text-[12px]  flex items-center justify-center gap-2 disabled:opacity-50 transition-colors">
+            <button onClick={handleDelegarItems} disabled={loading || anexosOcupado || selectedItemsToDelegate.length === 0} className="w-full py-4 bg-brand hover:brightness-90 text-white rounded-2xl font-semibold text-[12px]  flex items-center justify-center gap-2 disabled:opacity-50 transition-colors">
               {loading ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
               Delegar Selecionados
             </button>
@@ -4502,9 +4542,10 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               <div className="space-y-1">
                 <label className={`text-[11px] font-semibold ${tc.textMuted}   ml-2`}>Instrução de Resolução</label>
                 <textarea className={`w-full py-3 px-4 ${theme === 'dark' ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'} border rounded-2xl font-medium outline-none focus:border-red-500 min-h-[100px] text-sm resize-none transition-colors`} placeholder="Explique o que foi feito ou o que fazer agora..." value={resolveText} onChange={e => setResolveText(e.target.value)} />
+                <AnexadorInstrucao anexos={anexosResolver} onChange={setAnexosResolver} onOcupado={setAnexosOcupado} dark={theme === 'dark'} />
               </div>
             </div>
-            <button onClick={handleResolveIssue} disabled={loading || !resolveText} className={`w-full py-4 ${resolveType === 'planner' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'} text-white rounded-2xl font-semibold  text-[12px]  flex items-center justify-center gap-2 disabled:opacity-50 transition-colors`}>
+            <button onClick={handleResolveIssue} disabled={loading || anexosOcupado || (!resolveText.trim() && !anexosResolver.length)} className={`w-full py-4 ${resolveType === 'planner' ? 'bg-red-600 hover:bg-red-700' : 'bg-blue-600 hover:bg-blue-700'} text-white rounded-2xl font-semibold  text-[12px]  flex items-center justify-center gap-2 disabled:opacity-50 transition-colors`}>
               {loading ? <Loader2 size={16} className="animate-spin" /> : null} {resolveType === 'planner' ? 'Confirmar & Devolver' : 'Confirmar & Reenviar'}
             </button>
           </div>
@@ -4628,6 +4669,40 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 <div onClick={(e) => { const target = (e.target as HTMLElement).closest('a'); if (target) { e.preventDefault(); const href = target.getAttribute('href'); if (href) window.open(href, '_blank', 'noopener,noreferrer'); } }} className={`${theme === 'dark' ? 'bg-zinc-950 text-zinc-300 [&_.ql-toolbar]:bg-zinc-950 [&_.ql-toolbar]:border-zinc-800 [&_.ql-container]:border-zinc-800 [&_.ql-stroke]:stroke-zinc-300 [&_.ql-fill]:fill-zinc-300 [&_.ql-picker]:text-zinc-300 [&_.ql-picker-options]:bg-zinc-900' : 'bg-white text-zinc-800 [&_.ql-toolbar]:bg-white [&_.ql-toolbar]:border-zinc-200 [&_.ql-container]:border-zinc-200'} rounded-xl [&_.ql-toolbar]:sticky [&_.ql-toolbar]:-top-4 [&_.ql-toolbar]:z-20 [&_.ql-toolbar]:shadow-[0_1px_0_rgba(0,0,0,0.04)] [&_.ql-toolbar]:rounded-t-xl [&_.ql-container]:rounded-b-xl [&_.ql-editor_a]:cursor-pointer [&_.ql-editor_a]:text-blue-500 [&_.ql-editor_a]:underline`}>
                   <ReactQuill theme="snow" value={newRoteiroText} onChange={(valor: string, _delta: unknown, origem: string) => { setNewRoteiroText(valor); if (origem === 'user') { roteiroAlteradoRef.current = true; guardarRascunhoRoteiro(valor, novoTituloText); } }} placeholder="Escreva o roteiro aqui com formatação..." className="[&_.ql-editor]:min-h-[320px] [&_.ql-editor]:text-[15px]" />
                 </div>
+
+                {/* Materiais e anexos: pastas do material e tudo o que foi anexado nas instruções da equipe */}
+                {(() => {
+                  const urls = (t?: string | null) => (t || '').split(/\s+/).filter(u => /^https?:\/\//.test(u));
+                  const pastas = [
+                    ...urls(m.link_bruto).map((u, i, a) => ({ label: a.length > 1 ? `Material bruto (${i + 1})` : 'Material bruto', url: u })),
+                    ...urls(m.link_organizado).map((u, i, a) => ({ label: a.length > 1 ? `Material decupado (${i + 1})` : 'Material decupado', url: u })),
+                  ];
+                  const anexos = separarAnexos(m.feedback_admin).anexos;
+                  return (
+                    <>
+                      <div className="flex items-center gap-2 mt-6 mb-2.5"><span className="text-[15px] font-semibold">Materiais e anexos</span></div>
+                      {pastas.length === 0 && anexos.length === 0 ? (
+                        <p className="text-xs text-zinc-500">Nenhuma pasta nem anexo nesta tarefa ainda.</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {pastas.map((p, i) => (
+                            <a key={i} href={p.url} target="_blank" rel="noopener noreferrer" className={`flex items-center gap-3 px-3.5 py-2.5 rounded-xl border ${tc.borderStrong} ${tc.bgHover} transition-colors`}>
+                              <FolderOpen size={16} className="text-zinc-500 shrink-0" />
+                              <span className="text-[13px] font-medium flex-1 min-w-0 truncate">{p.label}</span>
+                              <span className="inline-flex items-center gap-1 text-xs text-zinc-500"><ExternalLink size={13} /> Abrir</span>
+                            </a>
+                          ))}
+                          {anexos.length > 0 && (
+                            <div className={`px-3.5 py-2.5 rounded-xl border ${tc.borderStrong}`}>
+                              <span className="flex items-center gap-2 text-[13px] font-medium"><Paperclip size={15} className="text-zinc-500" /> Anexos das instruções</span>
+                              <ListaAnexos anexos={anexos} dark={theme === 'dark'} />
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
 
                 {/* Conversa com o cliente pelo portal (texto, fotos e áudio) */}
                 <div className="flex items-center gap-2 mt-6 mb-2.5">
@@ -4869,6 +4944,13 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
 
       {previewUrl && (
         <div className="fixed inset-0 z-[9999] flex flex-col items-center justify-center bg-black p-4 animate-in fade-in duration-300">
+          {/* Nome do arquivo (pasta): mostra de onde veio cada arquivo, para notar na hora um arquivo de outra demanda */}
+          {!isExpandingFolder && expandedCapaNomes.length > 0 && (
+            <div className="absolute top-4 left-1/2 -translate-x-1/2 z-[10000] max-w-[90%] flex flex-col items-center gap-1.5 pointer-events-none">
+              <span className="text-[12px] font-semibold text-white bg-black/60 backdrop-blur-sm px-3 py-1.5 rounded-full truncate max-w-full" title={expandedCapaNomes[currentSlide] || ''}>{expandedCapaNomes[currentSlide] || ''}</span>
+              {expandedCapaNomes.length > 1 && <span className="text-[11px] text-white/60">Pasta com {expandedCapaNomes.length} arquivos</span>}
+            </div>
+          )}
           <div className="absolute bottom-8 left-1/2 -translate-x-1/2 flex items-center gap-4 z-[10000] w-full px-4 justify-center">
             <a href={previewUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-6 py-3 bg-white/20 backdrop-blur-md text-white rounded-2xl hover:bg-white/30 transition-all border border-white/10 shadow-xl font-semibold text-[11px] ">
               <ExternalLink size={18} /> Abrir Original

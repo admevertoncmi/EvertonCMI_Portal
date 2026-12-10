@@ -1,10 +1,14 @@
 "use server"
 
+export type ArquivoDrive = { url: string; nome: string }
+
 /**
- * Busca os arquivos dentro de uma pasta do Google Drive.
+ * Busca os arquivos dentro de uma pasta do Google Drive (entrando nas subpastas),
+ * com o nome de cada um. O nome leva a subpasta na frente ("Capas / arquivo.png"),
+ * para dar para ver de onde veio cada arquivo quando a pasta tem mais de uma demanda.
  * @param folderId O ID da pasta no Drive
  */
-export async function getDriveFolderFiles(folderId: string) {
+export async function getDriveFolderItems(folderId: string, prefixo = ''): Promise<ArquivoDrive[]> {
   const API_KEY = process.env.NEXT_PUBLIC_GOOGLE_API_KEY;
   if (!API_KEY) {
     console.error("GOOGLE_API_KEY não configurada");
@@ -25,20 +29,24 @@ export async function getDriveFolderFiles(folderId: string) {
     }
 
     const data = await response.json();
-    let allLinks: string[] = [];
-    
+    let todos: ArquivoDrive[] = [];
+
     for (const file of data.files || []) {
       if (file.mimeType === 'application/vnd.google-apps.folder') {
-        const subFiles = await getDriveFolderFiles(file.id);
-        allLinks = allLinks.concat(subFiles);
+        todos = todos.concat(await getDriveFolderItems(file.id, `${prefixo}${file.name} / `));
       } else {
-        allLinks.push(`https://drive.google.com/file/d/${file.id}/view`);
+        todos.push({ url: `https://drive.google.com/file/d/${file.id}/view`, nome: `${prefixo}${file.name}` });
       }
     }
-    
-    return allLinks;
+
+    return todos;
   } catch (error) {
     console.error("Falha ao buscar arquivos da pasta:", error);
     return [];
   }
+}
+
+/** Só os links dos arquivos da pasta (mesma ordem de getDriveFolderItems). */
+export async function getDriveFolderFiles(folderId: string): Promise<string[]> {
+  return (await getDriveFolderItems(folderId)).map(a => a.url);
 }

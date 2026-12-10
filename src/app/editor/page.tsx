@@ -15,6 +15,7 @@ import ChatEquipe, { useChatNaoLidas } from '@/components/ChatEquipe'
 import { createClient } from '@/lib/supabase-browser'
 import { formatRichText } from '@/lib/utils'
 import { notificarClickUpChat } from '@/actions/clickup'
+import { getDriveFolderItems } from '@/actions/google'
 import { conversaEquipe, transcreverAudioEquipe } from '@/actions/conversa'
 import ConversaMaterial, { type MensagemConversa } from '@/components/ConversaMaterial'
 import { marcarTarefaLida } from '@/components/SinoNotificacoes'
@@ -23,6 +24,9 @@ import {
   LinkPasta, Modal, CampoLinkDrive, ModalProblema, VisualizadorMidia, Chip, Prazo,
   useTemaEquipe, entradasInstrucao, InstrucoesEquipe, entradasFeedback, passaFiltro, prazoInfo, btnInk, btnLine, cardCls, type FiltroPrazo,
 } from '@/components/equipe/kit'
+
+// ID do arquivo/pasta num link do Google Drive (file/d/ID, folders/ID ou ?id=ID)
+const idDoDrive = (url: string) => /\/(?:file\/d|folders)\/([a-zA-Z0-9_-]{10,})/.exec(url)?.[1] || /[?&]id=([a-zA-Z0-9_-]{10,})/.exec(url)?.[1] || null
 
 interface Material {
   id: string; cliente_id: string; titulo: string
@@ -220,6 +224,28 @@ export default function EditorDashboard() {
       return toast.error('Envie o link da sua parte antes de entregar.')
     }
     setIsSubmitting(true)
+    // Confere os links antes de salvar: evita entregar o arquivo de outra demanda (ou uma pasta com arquivos de várias)
+    const conferir = [
+      souEditor && isVideoFilled ? { nome: 'vídeo', url: newDriveLink.trim() } : null,
+      souDesigner && isDesignFilled ? { nome: 'capa', url: newCapaLink.trim() } : null,
+    ].filter(Boolean) as { nome: string; url: string }[]
+    for (const l of conferir) {
+      const id = idDoDrive(l.url)
+      if (!id) continue
+      const { data: outros } = await supabase.from('materiais').select('titulo, cliente:clientes(nome)')
+        .neq('id', sel.id).or(`link_drive.ilike.*${id}*,link_capa.ilike.*${id}*`).limit(3)
+      if (outros?.length) {
+        const quais = outros.map((o: any) => `• ${o.titulo}${o.cliente?.nome ? ` (${o.cliente.nome})` : ''}`).join('\n')
+        if (!confirm(`Atenção: o link da ${l.nome} já está em outra tarefa:\n\n${quais}\n\nTem certeza de que é o arquivo certo de "${sel.titulo}"?`)) { setIsSubmitting(false); return }
+      }
+      if (/\/folders\//.test(l.url)) {
+        const itens = await getDriveFolderItems(id).catch(() => [])
+        if (itens.length > 1) {
+          const lista = itens.slice(0, 8).map(a => `• ${a.nome}`).join('\n') + (itens.length > 8 ? `\n• ... e mais ${itens.length - 8}` : '')
+          if (!confirm(`O link da ${l.nome} é de uma PASTA com ${itens.length} arquivos. Tudo o que estiver nela aparece para o cliente:\n\n${lista}\n\nTodos são de "${sel.titulo}"? Se a pasta tiver arquivos de outras demandas, cancele e envie o link do arquivo (ou de uma pasta só desta demanda).`)) { setIsSubmitting(false); return }
+        }
+      }
+    }
     const willVideoBeDone = souEditor ? (isVideoFilled || !!sel.video_entregue) : sel.video_entregue
     const willDesignBeDone = souDesigner ? (isDesignFilled || !!sel.design_entregue) : sel.design_entregue
     const isGlobalComplete = (!sel.editor_id || willVideoBeDone) && (!sel.designer_id || willDesignBeDone)

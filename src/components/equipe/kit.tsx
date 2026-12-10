@@ -14,7 +14,7 @@ import { lerPaletaMembro, salvarPaletaMembro } from '@/actions/tema'
 import { toast } from 'sonner'
 import { ScaledGoogleDrivePlayer } from '@/components/ScaledGoogleDrivePlayer'
 import GoogleDrivePicker from '@/components/GoogleDrivePicker'
-import { getDriveFolderFiles } from '@/actions/google'
+import { getDriveFolderItems } from '@/actions/google'
 import { isDateLate } from '@/lib/utils'
 import { rotuloQuando, type EntradaInstrucao } from '@/lib/instrucoes'
 import { Avatar } from '@/components/tarefa/campos'
@@ -24,6 +24,8 @@ import SinoNotificacoes from '@/components/SinoNotificacoes'
 import { BotaoTopo } from '@/components/BotaoTopo'
 import { PresencaEquipe } from '@/components/PresencaEquipe'
 import { prepararFoto } from '@/lib/preparar-imagem'
+import { separarAnexos } from '@/lib/anexos-instrucao'
+import { ListaAnexos } from '@/components/AnexosInstrucao'
 
 // ---------------------------------------------------------------------------
 // Utilidades de texto e mídia
@@ -575,13 +577,16 @@ export function Secao({ titulo, children, extra }: { titulo: string; children: R
 }
 
 /** Bloco de texto que recolhe quando é longo. */
-export function TextoRecolhivel({ texto, linhas = 6 }: { texto: string; linhas?: number }) {
+export function TextoRecolhivel({ texto: bruto, linhas = 6 }: { texto: string; linhas?: number }) {
   const [aberto, setAberto] = useState(false)
+  // Anexos (fotos, arquivos, áudios) ficam fora do texto recolhido: sempre à vista
+  const { texto, anexos } = separarAnexos(bruto)
   const longo = texto.length > 320 || texto.split('\n').length > linhas
   return (
     <div>
-      <div className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${!aberto && longo ? 'line-clamp-6' : ''}`}><TextoComLinks texto={texto} /></div>
+      {texto && <div className={`text-sm leading-relaxed whitespace-pre-wrap break-words ${!aberto && longo ? 'line-clamp-6' : ''}`}><TextoComLinks texto={texto} /></div>}
       {longo && <button type="button" onClick={() => setAberto(v => !v)} className="mt-1.5 text-xs font-medium text-brand hover:underline">{aberto ? 'Ver menos' : 'Ver tudo'}</button>}
+      <ListaAnexos anexos={anexos} />
     </div>
   )
 }
@@ -661,6 +666,7 @@ export function ModalProblema({ aberto, onFechar, titulo, tipo, onTipo, texto, o
 /** Tela cheia para vídeo, capa ou pasta do Drive (pasta vira carrossel). */
 export function VisualizadorMidia({ url, onFechar }: { url: string | null; onFechar: () => void }) {
   const [links, setLinks] = useState<string[]>([])
+  const [nomes, setNomes] = useState<string[]>([]) // nome de cada arquivo da pasta
   const [carregando, setCarregando] = useState(false)
   const [slide, setSlide] = useState(0)
   const [emblaRef, emblaApi] = useEmblaCarousel({ loop: true })
@@ -673,12 +679,12 @@ export function VisualizadorMidia({ url, onFechar }: { url: string | null; onFec
   }, [emblaApi])
 
   useEffect(() => {
-    setSlide(0)
+    setSlide(0); setNomes([])
     if (!url) { setLinks([]); return }
     const pasta = /\/folders\/([a-zA-Z0-9_-]+)/.exec(url)?.[1]
     if (!pasta) { setLinks(url.split(/[\n,;]+/).map(l => l.trim()).filter(Boolean)); return }
     setCarregando(true)
-    getDriveFolderFiles(pasta).then(f => setLinks(f?.length ? f : [url])).catch(() => setLinks([url])).finally(() => setCarregando(false))
+    getDriveFolderItems(pasta).then(f => { setLinks(f?.length ? f.map(a => a.url) : [url]); setNomes(f?.length ? f.map(a => a.nome) : []) }).catch(() => setLinks([url])).finally(() => setCarregando(false))
   }, [url])
 
   if (!url) return null
@@ -690,6 +696,9 @@ export function VisualizadorMidia({ url, onFechar }: { url: string | null; onFec
 
   return (
     <div className="fixed inset-0 z-[130] bg-black flex flex-col items-center justify-center p-4">
+      {!carregando && nomes[slide] && (
+        <p className="mb-3 max-w-[90%] truncate text-[12px] font-semibold text-white bg-white/10 px-3 py-1.5 rounded-full" title={nomes[slide]}>{nomes[slide]}</p>
+      )}
       <div className="flex-1 w-full flex items-center justify-center min-h-0">
         <div className="relative w-full max-w-[420px] aspect-[9/16] max-h-full rounded-2xl overflow-hidden bg-black">
           {carregando ? <div className="absolute inset-0 flex items-center justify-center"><Loader2 className="animate-spin text-white/50" size={30} /></div>
