@@ -1,18 +1,13 @@
 'use server'
 
-// Agenda semanal do Google no Início.
-// Usa só uma chave de API do Google (Google Calendar API) e o ID de uma ou mais agendas PÚBLICAS:
-// o painel apenas lê os compromissos, não cria nem edita. A chave fica na tabela configuracoes
-// (linha 'google_agenda') e só é usada aqui no servidor; a tela de configurações recebe ela mascarada.
+// Agenda semanal dos gestores no Início do painel admin. SÓ GESTORES (role admin) veem.
+// Lê o "endereço secreto no formato iCal" do Google Agenda: funciona com a agenda privada,
+// sem chave de API. O endereço é um segredo (quem tem, lê a agenda), então fica só nas
+// variáveis de ambiente do servidor (.env.local e Vercel), nunca no navegador:
+//   GOOGLE_AGENDA_ICAL  endereço secreto iCal (ou vários, separados por vírgula)
 
-import { getAdminSupabase } from '@/lib/supabase'
-import { requireAdmin, requireEquipe } from '@/lib/auth-guard'
-
-const CHAVE = 'google_agenda'
-const FUSO = 'America/Sao_Paulo'
-const REFERER = process.env.GOOGLE_AGENDA_REFERER || 'https://evertoncmi.vercel.app/'
-
-type ConfigAgenda = { apiKey: string; agendas: string[] }
+import ICAL from 'ical.js'
+import { requireEquipe } from '@/lib/auth-guard'
 
 export type EventoAgenda = {
   id: string
@@ -26,110 +21,118 @@ export type EventoAgenda = {
 }
 
 export type ResultadoAgenda =
-  | { ok: true; eventos: EventoAgenda[]; avisos: string[]; motivo?: undefined; mensagem?: undefined }
-  | { ok: false; motivo: 'nao_configurada' | 'erro'; mensagem?: string }
+  | { ok: true; eventos: EventoAgenda[]; agendas: string[]; avisos: string[]; motivo?: undefined; mensagem?: undefined }
+  | { ok: false; motivo: 'sem_acesso' | 'nao_configurada' | 'erro'; mensagem?: string }
 
-async function lerConfig(): Promise<ConfigAgenda | null> {
-  try {
-    const { data } = await getAdminSupabase().from('configuracoes').select('valor').eq('chave', CHAVE).maybeSingle()
-    const v = data?.valor as Partial<ConfigAgenda> | undefined
-    if (!v?.apiKey || !Array.isArray(v.agendas) || v.agendas.length === 0) return null
-    return { apiKey: String(v.apiKey), agendas: v.agendas.map(String).filter(Boolean) }
-  } catch {
-    return null
+const enderecos = () => (process.env.GOOGLE_AGENDA_ICAL || '').split(/[,;\s]+/).map(s => s.trim()).filter(s => s.startsWith('https://'))
+
+async function baixarIcal(url: string): Promise<string> {
+  const res = await fetch(url, { cache: 'no-store' })
+  if (res.status === 404) throw new Error('endereço iCal não encontrado (pode ter sido redefinido no Google)')
+  if (!res.ok) throw new Error(`erro ${res.status} ao baixar a agenda`)
+  return res.text()
+}
+
+const paraTexto = (t: ICAL.Time) => (t.isDate ? t.toString() : t.toJSDate().toISOString())
+
+type AgendaLida = { nome?: string; principais: ICAL.Event[] }
+
+// Abre o .ics: nome da agenda e compromissos (os repetidos já com as exceções ligadas)
+function lerIcal(texto: string): AgendaLida {
+  const raiz = new ICAL.Component(ICAL.parse(texto))
+  raiz.getAllSubcomponents('vtimezone').forEach(tz => ICAL.TimezoneService.register(tz))
+
+  const todos = raiz.getAllSubcomponents('vevent').map(v => new ICAL.Event(v))
+  const principais = new Map<string, ICAL.Event>()
+  todos.forEach(e => { if (!e.isRecurrenceException()) principais.set(e.uid, e) })
+  todos.forEach(e => { if (e.isRecurrenceException()) principais.get(e.uid)?.relateException(e) })
+
+  const nome = (raiz.getFirstPropertyValue('x-wr-calname') as string | null)?.trim() || undefined
+  return { nome, principais: Array.from(principais.values()) }
+}
+
+// A agenda grande leva uns segundos para baixar e ler, então o servidor guarda a versão lida
+// por 2 minutos: trocar de semana ou recarregar a página fica instantâneo. Mudanças no Google
+// aparecem em até 2 minutos (mais o atraso do próprio Google para atualizar o endereço iCal).
+const GUARDAR_POR = 2 * 60 * 1000
+const guardadas = new Map<string, { em: number; leitura: Promise<AgendaLida> }>()
+
+function lerAgenda(url: string): Promise<AgendaLida> {
+  const g = guardadas.get(url)
+  if (g && Date.now() - g.em < GUARDAR_POR) return g.leitura
+  const leitura = baixarIcal(url).then(lerIcal)
+  guardadas.set(url, { em: Date.now(), leitura })
+  leitura.catch(() => guardadas.delete(url)) // erro não fica guardado
+  return leitura
+}
+
+// Compromissos (já com as repetições expandidas) que caem entre de e ate
+function eventosNaJanela(principais: ICAL.Event[], de: Date, ate: Date, agenda: number): EventoAgenda[] {
+  const deT = ICAL.Time.fromJSDate(de, true)
+  const ateT = ICAL.Time.fromJSDate(ate, true)
+  const saida: EventoAgenda[] = []
+
+  const incluir = (item: ICAL.Event, inicio: ICAL.Time, fim: ICAL.Time) => {
+    if (item.component.getFirstPropertyValue('status') === 'CANCELLED') return
+    if (inicio.compare(ateT) >= 0 || fim.compare(deT) <= 0) return
+    saida.push({
+      id: `${agenda}-${item.uid}-${inicio.toString()}`,
+      titulo: item.summary === 'Busy' ? 'Ocupado' : item.summary || '(sem título)', // agenda só com disponível/ocupado
+      inicio: paraTexto(inicio),
+      fim: paraTexto(fim),
+      diaTodo: inicio.isDate,
+      local: item.location || undefined,
+      agenda,
+    })
   }
-}
 
-const mascarar = (k: string) => (k.length <= 8 ? '••••' : `${k.slice(0, 4)}••••••••${k.slice(-4)}`)
-
-/** Para a tela Configurações › Agenda do Google. Só admin. A chave volta mascarada. */
-export async function lerConfigAgenda() {
-  await requireAdmin()
-  const c = await lerConfig()
-  return { temChave: !!c, chaveMascarada: c ? mascarar(c.apiKey) : '', agendas: c?.agendas ?? [] }
-}
-
-/** Salva a configuração. apiKey vazia mantém a chave já salva. Só admin. */
-export async function salvarConfigAgenda(entrada: { apiKey?: string; agendas: string[] }) {
-  const { user } = await requireAdmin()
-  const atual = await lerConfig()
-  const apiKey = (entrada.apiKey || '').trim() || atual?.apiKey || ''
-  const agendas = entrada.agendas.map(a => a.trim()).filter(Boolean)
-  if (!apiKey) throw new Error('Cole a chave de API do Google')
-  if (agendas.length === 0) throw new Error('Informe o ID de pelo menos uma agenda')
-  const { error } = await getAdminSupabase().from('configuracoes').upsert({
-    chave: CHAVE, valor: { apiKey, agendas }, atualizado_em: new Date().toISOString(), atualizado_por: user.id,
+  principais.forEach(ev => {
+    if (!ev.startDate) return
+    if (!ev.isRecurring()) {
+      incluir(ev, ev.startDate, ev.endDate || ev.startDate)
+      return
+    }
+    const it = ev.iterator()
+    let prox: ICAL.Time | null
+    let voltas = 0
+    while ((prox = it.next()) && prox.compare(ateT) < 0 && voltas++ < 20000) {
+      const det = ev.getOccurrenceDetails(prox)
+      incluir(det.item, det.startDate, det.endDate)
+    }
   })
-  if (error) throw new Error(error.message)
-  return { temChave: true, chaveMascarada: mascarar(apiKey), agendas }
+  return saida
 }
 
-/** Desliga a agenda (apaga a chave e as agendas). Só admin. */
-export async function removerConfigAgenda() {
-  await requireAdmin()
-  const { error } = await getAdminSupabase().from('configuracoes').delete().eq('chave', CHAVE)
-  if (error) throw new Error(error.message)
-}
-
-function mensagemErroGoogle(status: number, corpo: any): string {
-  const msg: string = corpo?.error?.message || ''
-  if (status === 404) return 'agenda não encontrada. Confira o ID e se ela está pública'
-  if (status === 403 && /not been used|disabled/i.test(msg)) return 'a Google Calendar API não está ativada no projeto da chave'
-  const motivo: string = corpo?.error?.details?.find((d: any) => d?.reason)?.reason || ''
-  if (status === 403 && /REFERRER/i.test(motivo + msg)) return 'a chave não está liberada para o endereço do portal (restrição de sites no Google Cloud)'
-  if (status === 403 && /ACCESS_DENIED|SERVICE_BLOCKED|SERVICE_DISABLED|BLOCKED/.test(motivo)) return 'a chave não tem acesso à Google Calendar API. Ative a API no projeto da chave e confira as restrições dela'
-  if (status === 400 && /API key/i.test(msg)) return 'a chave de API é inválida'
-  if (status === 403) return 'sem permissão. A agenda precisa estar pública e a chave liberada para a Calendar API'
-  return msg || `erro ${status} do Google`
-}
-
-async function buscarAgenda(apiKey: string, agendaId: string, de: string, ate: string) {
-  const url = new URL(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(agendaId)}/events`)
-  url.searchParams.set('key', apiKey)
-  url.searchParams.set('timeMin', de)
-  url.searchParams.set('timeMax', ate)
-  url.searchParams.set('singleEvents', 'true')
-  url.searchParams.set('orderBy', 'startTime')
-  url.searchParams.set('maxResults', '250')
-  url.searchParams.set('timeZone', FUSO)
-  // A chave é restrita por site no Google Cloud (só aceita pedidos "vindos" do portal),
-  // então o servidor informa o endereço do portal no cabeçalho Referer.
-  const res = await fetch(url, { cache: 'no-store', headers: { Referer: REFERER } })
-  const corpo = await res.json().catch(() => null)
-  if (!res.ok) throw new Error(mensagemErroGoogle(res.status, corpo))
-  return (corpo?.items ?? []) as any[]
-}
-
-/** Compromissos entre duas datas (ISO). Qualquer membro da equipe pode ver. */
+/** Compromissos entre duas datas (ISO). Só gestores (admin). */
 export async function eventosAgenda(de: string, ate: string): Promise<ResultadoAgenda> {
-  await requireEquipe()
-  const c = await lerConfig()
-  if (!c) return { ok: false, motivo: 'nao_configurada' }
+  try {
+    const { perfil } = await requireEquipe()
+    if (perfil.role !== 'admin') return { ok: false, motivo: 'sem_acesso' }
+  } catch {
+    return { ok: false, motivo: 'sem_acesso' }
+  }
 
+  const urls = enderecos()
+  if (urls.length === 0) return { ok: false, motivo: 'nao_configurada', mensagem: 'falta GOOGLE_AGENDA_ICAL nas variáveis de ambiente do servidor' }
+
+  const inicio = new Date(de), fim = new Date(ate)
   const eventos: EventoAgenda[] = []
   const avisos: string[] = []
-  const resultados = await Promise.allSettled(c.agendas.map(id => buscarAgenda(c.apiKey, id, de, ate)))
+  const agendas: string[] = urls.map((_, i) => `Agenda ${i + 1}`)
+  const resultados = await Promise.allSettled(urls.map(u => lerAgenda(u)))
   resultados.forEach((r, i) => {
-    if (r.status === 'rejected') { avisos.push(`${c.agendas[i]}: ${(r.reason as Error).message}`); return }
-    r.value.forEach(ev => {
-      if (ev.status === 'cancelled') return
-      const diaTodo = !!ev.start?.date
-      eventos.push({
-        id: `${i}-${ev.id}`,
-        titulo: ev.summary || '(sem título)',
-        inicio: ev.start?.dateTime || ev.start?.date,
-        fim: ev.end?.dateTime || ev.end?.date,
-        diaTodo,
-        local: ev.location || undefined,
-        link: ev.htmlLink || undefined,
-        agenda: i,
-      })
-    })
+    if (r.status === 'rejected') {
+      const m = (r.reason as Error)?.message || ''
+      avisos.push(`agenda ${i + 1}: ${m.startsWith('endereço') || m.startsWith('erro') ? m : 'não foi possível ler o arquivo da agenda'}`)
+      return
+    }
+    if (r.value.nome) agendas[i] = r.value.nome // nome como está no Google, para a legenda
+    eventos.push(...eventosNaJanela(r.value.principais, inicio, fim, i))
   })
 
-  if (eventos.length === 0 && avisos.length === c.agendas.length) {
+  if (eventos.length === 0 && avisos.length === urls.length) {
     return { ok: false, motivo: 'erro', mensagem: avisos.join(' · ') }
   }
   eventos.sort((a, b) => a.inicio.localeCompare(b.inicio))
-  return { ok: true, eventos, avisos }
+  return { ok: true, eventos, agendas, avisos }
 }

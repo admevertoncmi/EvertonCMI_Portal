@@ -28,7 +28,6 @@ import ChatEquipe, { useChatNaoLidas } from '@/components/ChatEquipe'
 import { BotaoTopo } from '@/components/BotaoTopo'
 import { PresencaEquipe } from '@/components/PresencaEquipe'
 import { AgendaSemanal } from '@/components/AgendaSemanal'
-import { ConfigAgenda } from '@/components/ConfigAgenda'
 import { prepararFoto, comTipoCerto } from '@/lib/preparar-imagem'
 import { useState, useCallback, useEffect, useMemo, useRef, startTransition } from 'react'
 import { createPortal } from 'react-dom'
@@ -49,7 +48,7 @@ import {
   Upload, Bell, Eye, UploadCloud, CheckCircle2, ClipboardCheck,
   ListTodo, FileText, LayoutList, Archive, Edit3, Tag, Check, AlertCircle, Menu, Loader2, Activity, Settings,
   FileVideo, Image as ImageIcon, ChevronDown, PlayCircle, PenTool, Sun, Moon, Flame, AlertTriangle, GripVertical, List
-, Save, ChevronLeft, PieChart, Building2, Flag, Palette, SendHorizontal, CheckCheck, UserPlus, Clapperboard, Images, MoreHorizontal, Home, LogIn, FolderOpen, Paperclip, CalendarDays } from 'lucide-react'
+, Save, ChevronLeft, PieChart, Building2, Flag, Palette, SendHorizontal, CheckCheck, UserPlus, Clapperboard, Images, MoreHorizontal, Home, LogIn, FolderOpen, Paperclip } from 'lucide-react'
 
 export interface Cliente { id: string; nome: string; telefone: string; token_magico: string; wpp_suporte?: string; ciclos_contratados?: number; logo_url?: string; cor_marca?: string; whatsapp_group_id?: string; }
 export interface EquipeMember { id: string; email: string; nome?: string; role: 'admin' | 'editor' | 'planner' | 'designer'; telegram_thread_id?: string; created_at?: string; foto_url?: string | null; whatsapp?: string | null; }
@@ -420,7 +419,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const [editingMembro, setEditingMembro] = useState<MembroComNome | null>(null);
   const [isMembroModalOpen, setIsMembroModalOpen] = useState(false);
   const [membroBusca, setMembroBusca] = useState('');
-  const [activeTab, setActiveTabState] = useState<'geral' | 'planejamento' | 'cadastro-clientes' | 'equipe' | 'solicitacao-ajustes' | 'materiais-aprovacao' | 'materiais-aprovados' | 'relatorios' | 'cores-tema' | 'chat-equipe' | 'agenda-google' | 'edicao'>('geral')
+  const [activeTab, setActiveTabState] = useState<'geral' | 'planejamento' | 'cadastro-clientes' | 'equipe' | 'solicitacao-ajustes' | 'materiais-aprovacao' | 'materiais-aprovados' | 'relatorios' | 'cores-tema' | 'chat-equipe' | 'edicao'>('geral')
   // Subpáginas de Planejamento e Relatórios (cada etapa/bloco abre na sua própria página)
   const [planSub, setPlanSubState] = useState<PlanSub>('analise')
   const [relSub, setRelSubState] = useState<RelSub>('resumo')
@@ -2280,7 +2279,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     else filtrarInicio('aprovados', clienteId);
   };
 
-  const PIPELINE_GRID = 'md:grid md:grid-cols-[repeat(7,80px)] md:items-center md:shrink-0';
+  const PIPELINE_GRID = 'lg:grid lg:grid-cols-[repeat(7,76px)] lg:items-center lg:shrink-0';
   // Desktop: colunas fixas, alinhadas com o cabeçalho. Zero vira um traço apagado, então nada muda de lugar.
   // Com clienteId, cada número vira botão que leva aos itens daquele cliente.
   const pipelineCols = (c: PipelineCounts, clienteId?: string) => (
@@ -2303,7 +2302,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     </div>
   );
   const pipelineHead = () => (
-    <div className={`hidden md:flex items-center gap-4 px-5 py-2.5 text-[11px] font-semibold tracking-wider uppercase text-zinc-400 border-b ${theme === 'dark' ? 'border-zinc-800' : 'border-zinc-100'}`}>
+    <div className={`hidden lg:flex items-center gap-4 px-5 py-2.5 text-[11px] font-semibold tracking-wider uppercase text-zinc-400 border-b ${theme === 'dark' ? 'border-zinc-800' : 'border-zinc-100'}`}>
       <span className="flex-1">Cliente</span>
       <div className={PIPELINE_GRID}>
         {PIPELINE.map(p => <span key={p.key} className="text-center">{p.label}</span>)}
@@ -2883,7 +2882,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       })}
     </div>
   );
-  const configAtivo = ['cadastro-clientes', 'equipe', 'relatorios', 'cores-tema', 'agenda-google'].includes(activeTab);
+  const configAtivo = ['cadastro-clientes', 'equipe', 'relatorios', 'cores-tema'].includes(activeTab);
 
   // ===== Configurações: uma página com abas (Clientes, Equipe, Relatórios, Cores do tema) =====
   const CONFIG_TABS: { id: typeof activeTab; label: string; icon: any }[] = [
@@ -2891,7 +2890,6 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     { id: 'equipe', label: 'Equipe', icon: Users },
     { id: 'relatorios', label: 'Relatórios', icon: Activity },
     { id: 'cores-tema', label: 'Cores do tema', icon: Palette },
-    { id: 'agenda-google', label: 'Agenda do Google', icon: CalendarDays },
   ];
   // Mesmo formato de chamada do pageHeader: o título vira a aba ativa e meta/ações ficam na linha das abas
   const configHeader = ({ meta, actions }: { title?: string; icon?: any; iconCls?: string; meta?: string; crumb?: string; actions?: React.ReactNode }) => (
@@ -2900,7 +2898,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
         <span className="w-12 h-12 rounded-xl inline-flex items-center justify-center shrink-0 bg-brand-soft text-brand"><Settings size={22} /></span>
         <div className="min-w-0">
           <h1 className="text-2xl font-medium tracking-tight">Configurações</h1>
-          <p className="text-[13px] text-zinc-500 mt-0.5">Clientes, equipe, relatórios, aparência e agenda do sistema</p>
+          <p className="text-[13px] text-zinc-500 mt-0.5">Clientes, equipe, relatórios e aparência do sistema</p>
         </div>
       </div>
       <div className={`flex gap-1 overflow-x-auto no-scrollbar border-b ${tc.borderStrong}`}>
@@ -2985,7 +2983,6 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
           {navItem('equipe', 'Equipe', ShieldCheck)}
           {navGroup('relatorios', 'Relatórios', Activity, REL_SUBS.map(s => ({ ...s, count: s.id === 'atrasos' ? relatorioData.totalAtrasos : 0, danger: true })), relSub)}
           {navItem('cores-tema', 'Cores do tema', Palette)}
-          {navItem('agenda-google', 'Agenda do Google', CalendarDays)}
         </nav>
 
         {/* RODAPÉ DA SIDEBAR */}
@@ -3448,7 +3445,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 meta: `${qtd(Object.keys(groupedVisaoGeral).length, 'cliente', 'clientes')} ${showArchived ? 'com materiais arquivados' : 'ativos'}`,
               })}
 
-              {!showArchived && <AgendaSemanal theme={theme} onConfigurar={() => setActiveTab('agenda-google')} />}
+              {!showArchived && <AgendaSemanal theme={theme} />}
 
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
                 {[
@@ -3507,14 +3504,14 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                       const contagem = countPipeline(Object.values(group.ciclos).flatMap((c: any) => c.itens as Material[]));
                       return (
                         <div key={`geral-${clienteId}`} className={`group border-b ${theme === 'dark' ? 'border-zinc-800' : 'border-zinc-50'} last:border-0`}>
-                          <div className={`w-full flex flex-col md:flex-row md:items-center gap-1.5 md:gap-4 px-5 py-3.5 ${theme === 'dark' ? 'hover:bg-zinc-800/60' : 'hover:bg-zinc-50'} cursor-pointer transition-colors`} onClick={() => toggleClient(`geral-${clienteId}`)}>
+                          <div className={`w-full flex flex-col lg:flex-row lg:items-center gap-1.5 lg:gap-4 px-5 py-3.5 ${theme === 'dark' ? 'hover:bg-zinc-800/60' : 'hover:bg-zinc-50'} cursor-pointer transition-colors`} onClick={() => toggleClient(`geral-${clienteId}`)}>
                             <div className="flex items-center flex-1 min-w-0">
                               <ChevronRight className={`shrink-0 text-zinc-400 transition-transform ${expandedClients.includes(`geral-${clienteId}`) ? 'rotate-90' : ''}`} size={18} />
                               <span className="mx-2.5 shrink-0">{clientInitial(group.cliente?.nome)}</span>
                               <span className="text-[15px] font-semibold truncate">{group.cliente?.nome}</span>
                             </div>
                             {pipelineCols(contagem, clienteId)}
-                            {pipelineInline(contagem, 'md:hidden ml-[66px]', clienteId)}
+                            {pipelineInline(contagem, 'lg:hidden ml-[66px]', clienteId)}
                           </div>
                           {expandedClients.includes(`geral-${clienteId}`) && (
                             <div className={`${tc.bgHighlight} pb-4`}>
@@ -3912,14 +3909,6 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             <div className="max-w-7xl mx-auto text-left animate-in fade-in duration-300">
               {pageHeader({ title: 'Edição', icon: Clapperboard, meta: 'Em breve' })}
               {emptyState('Esta área ainda está sendo preparada.')}
-            </div>
-          )}
-
-          {/* ABA: AGENDA DO GOOGLE (configuração da chave de API) */}
-          {activeTab === 'agenda-google' && (
-            <div className="max-w-7xl mx-auto text-left animate-in fade-in duration-300">
-              {configHeader({ meta: 'Mostra a agenda da semana no Início. Só leitura: nada é criado ou alterado no Google.' })}
-              <ConfigAgenda theme={theme} />
             </div>
           )}
 

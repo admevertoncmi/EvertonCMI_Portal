@@ -1,12 +1,28 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
-import { CalendarDays, ChevronLeft, ChevronRight, Loader2, MapPin, Settings, AlertTriangle } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { CalendarDays, ChevronLeft, ChevronRight, Loader2, MapPin, AlertTriangle } from 'lucide-react'
 import { eventosAgenda, type EventoAgenda, type ResultadoAgenda } from '@/actions/agenda'
 
-// Agenda da semana (segunda a domingo) lida do Google Agenda. Só leitura.
+// Agenda dos gestores (segunda a domingo) lida do Google Agenda. Só leitura.
+// Só aparece para admin: para os outros, o servidor responde 'sem_acesso' e nada é mostrado.
 const DIAS = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom']
-const CORES = ['bg-brand', 'bg-blue-500', 'bg-green-500', 'bg-purple-500', 'bg-amber-500', 'bg-pink-500']
+// Mesmas cores das agendas no Google Agenda (o arquivo iCal não traz a cor, então vai pelo nome)
+const COR_DO_GOOGLE: Record<string, string> = {
+  'AGENDAMENTOS': '#616161',        // grafite
+  'ANIVERSARIOS': '#0B8043',        // manjericão
+  'AUDIOVISUAL': '#7986CB',         // lavanda
+  'COMPROMISSOS THA/THI/GB': '#039BE5', // pavão
+  'PAGAMENTOS': '#D50000',          // tomate
+  'SOCIAL MEDIA': '#F4511E',        // tangerina
+  'TAREFAS': '#8E24AA',             // uva
+  'TRAFEGO PAGO': '#8E24AA',        // uva
+  'FERIADOS NO BRASIL': '#D50000',  // tomate
+}
+// Para uma agenda nova que ainda não está na lista acima
+const CORES_RESERVA = ['#33B679', '#F6BF26', '#E67C73', '#3F51B5', '#009688', '#795548']
+const semAcento = (t: string) => t.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim()
+const corDaAgenda = (nome: string | undefined, i: number) => COR_DO_GOOGLE[semAcento(nome || '')] || CORES_RESERVA[i % CORES_RESERVA.length]
 
 const chaveDia = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 const segundaDe = (d: Date) => {
@@ -28,7 +44,7 @@ function diasDoEvento(ev: EventoAgenda): string[] {
   return dias.length ? dias : [chaveDia(ini)]
 }
 
-export function AgendaSemanal({ theme = 'light', onConfigurar }: { theme?: 'light' | 'dark'; onConfigurar?: () => void }) {
+export function AgendaSemanal({ theme = 'light' }: { theme?: 'light' | 'dark' }) {
   const [semana, setSemana] = useState(() => segundaDe(new Date()))
   const [res, setRes] = useState<ResultadoAgenda | null>(null)
   const [carregando, setCarregando] = useState(true)
@@ -44,6 +60,41 @@ export function AgendaSemanal({ theme = 'light', onConfigurar }: { theme?: 'ligh
   }, [semana])
 
   const dias = useMemo(() => Array.from({ length: 7 }, (_, i) => somaDias(semana, i)), [semana])
+
+  // Celular: os dias ficam lado a lado com rolagem lateral; ao abrir, já leva até o dia de hoje
+  const trilho = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const el = trilho.current
+    if (!el || !res?.ok || el.scrollWidth <= el.clientWidth) return
+    const alvo = el.querySelector<HTMLElement>('[data-hoje="1"]')
+    el.scrollTo({ left: alvo ? alvo.offsetLeft : 0 })
+  }, [res, semana])
+
+  // Dica de rolagem: os dias com mais compromissos do que cabem descem um pouco e voltam,
+  // para o gestor perceber que tem mais coisa ali dentro (ao abrir e ao trocar de semana)
+  useEffect(() => {
+    const el = trilho.current
+    if (!el || !res?.ok) return
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    const timers: number[] = []
+    timers.push(window.setTimeout(() => {
+      const cheias = Array.from(el.querySelectorAll<HTMLElement>('[data-lista]')).filter(l => l.scrollHeight > l.clientHeight + 4 && l.scrollTop === 0)
+      cheias.forEach(l => l.scrollTo({ top: Math.min(56, l.scrollHeight - l.clientHeight), behavior: 'smooth' }))
+      timers.push(window.setTimeout(() => cheias.forEach(l => l.scrollTo({ top: 0, behavior: 'smooth' })), 650))
+
+      // Celular: a semana anda um pouco para o lado e volta, mostrando que dá para arrastar os dias
+      if (el.scrollWidth > el.clientWidth + 4) {
+        const inicio = el.scrollLeft
+        const resto = el.scrollWidth - el.clientWidth - inicio
+        const passo = resto > 20 ? Math.min(70, resto) : -Math.min(70, inicio) // no domingo, espia para trás
+        el.style.scrollSnapType = 'none' // sem isso o encaixe dos dias puxa de volta na hora
+        el.scrollTo({ left: inicio + passo, behavior: 'smooth' })
+        timers.push(window.setTimeout(() => el.scrollTo({ left: inicio, behavior: 'smooth' }), 650))
+        timers.push(window.setTimeout(() => { el.style.scrollSnapType = '' }, 1400))
+      }
+    }, 700))
+    return () => { timers.forEach(t => clearTimeout(t)); el.style.scrollSnapType = '' }
+  }, [res, semana])
   const porDia = useMemo(() => {
     const mapa: Record<string, EventoAgenda[]> = {}
     if (res?.ok) res.eventos.forEach(ev => diasDoEvento(ev).forEach(k => { (mapa[k] ||= []).push(ev) }))
@@ -60,6 +111,8 @@ export function AgendaSemanal({ theme = 'light', onConfigurar }: { theme?: 'ligh
   const btnNav = `w-8 h-8 inline-flex items-center justify-center rounded-lg transition-colors ${theme === 'dark' ? 'hover:bg-zinc-800 text-zinc-300' : 'hover:bg-zinc-100 text-zinc-500'}`
 
   const naoConfigurada = res && !res.ok && res.motivo === 'nao_configurada'
+
+  if (res && !res.ok && res.motivo === 'sem_acesso') return null
 
   return (
     <section className={`border rounded-2xl ${card}`}>
@@ -82,8 +135,7 @@ export function AgendaSemanal({ theme = 'light', onConfigurar }: { theme?: 'ligh
         <div className="flex items-center justify-center gap-2 py-10 text-[13px] text-zinc-500"><Loader2 size={16} className="animate-spin" /> Carregando agenda…</div>
       ) : naoConfigurada ? (
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 px-5 py-5">
-          <p className="text-[13px] text-zinc-500 flex-1">A agenda do Google ainda não foi ligada. Quando a chave de API for colada em Configurações, os compromissos da semana aparecem aqui.</p>
-          {onConfigurar && <button type="button" onClick={onConfigurar} className={`inline-flex items-center gap-2 px-3.5 py-2 rounded-[10px] border text-[13px] font-medium shrink-0 ${theme === 'dark' ? 'border-zinc-700 hover:bg-zinc-800' : 'border-zinc-200 hover:bg-zinc-50'}`}><Settings size={15} /> Configurar agenda</button>}
+          <p className="text-[13px] text-zinc-500 flex-1">Agenda ainda não ligada no servidor ({res?.mensagem}).</p>
         </div>
       ) : res && !res.ok ? (
         <div className="flex items-start gap-2 px-5 py-5 text-[13px] text-red-600 dark:text-red-400">
@@ -91,35 +143,44 @@ export function AgendaSemanal({ theme = 'light', onConfigurar }: { theme?: 'ligh
         </div>
       ) : (
         <>
-          <div className={`grid grid-cols-1 md:grid-cols-7 md:divide-x ${theme === 'dark' ? 'md:divide-zinc-800' : 'md:divide-zinc-100'} ${carregando ? 'opacity-60' : ''} transition-opacity`}>
+          {res?.ok && res.agendas.length > 1 && (
+            <div className={`flex lg:flex-wrap items-center gap-x-3.5 gap-y-1.5 px-4 md:px-5 py-2.5 border-b ${linha} text-xs text-zinc-500 overflow-x-auto no-scrollbar whitespace-nowrap`}>
+              {res.agendas.map((nome, i) => (
+                <span key={i} className="inline-flex items-center gap-1.5 shrink-0"><span className="w-2 h-2 rounded-full" style={{ backgroundColor: corDaAgenda(nome, i) }} />{nome}</span>
+              ))}
+            </div>
+          )}
+          <div ref={trilho} className={`relative flex overflow-x-auto snap-x snap-mandatory no-scrollbar lg:grid lg:grid-cols-7 lg:overflow-visible divide-x ${theme === 'dark' ? 'divide-zinc-800' : 'divide-zinc-100'} ${carregando ? 'opacity-60' : ''} transition-opacity`}>
             {dias.map((d, i) => {
               const k = chaveDia(d)
               const evs = porDia[k] || []
               const ehHoje = k === hoje
               return (
-                <div key={k} className={`px-3 py-2.5 md:min-h-[132px] border-b md:border-b-0 ${linha} last:border-b-0 ${evs.length === 0 ? 'hidden md:block' : ''}`}>
+                <div key={k} data-hoje={ehHoje ? '1' : undefined} className={`w-[76%] sm:w-[44%] shrink-0 snap-start lg:w-auto px-3 py-2.5 min-h-[132px] ${ehHoje ? (theme === 'dark' ? 'bg-brand/10' : 'bg-brand-soft/30') : ''}`}>
                   <div className="flex items-center gap-1.5 mb-2">
                     <span className={`text-[11px] font-semibold uppercase tracking-wider ${ehHoje ? 'text-brand' : 'text-zinc-400'}`}>{DIAS[i]}</span>
                     <span className={`text-[13px] font-semibold w-6 h-6 inline-flex items-center justify-center rounded-full ${ehHoje ? 'bg-brand text-white' : ''}`}>{d.getDate()}</span>
                   </div>
-                  <div className="space-y-1.5">
-                    {evs.map(ev => (
-                      <a key={ev.id + k} href={ev.link} target="_blank" rel="noopener noreferrer" title={[ev.titulo, ev.local].filter(Boolean).join(' · ')}
-                        className={`block rounded-lg px-2 py-1.5 text-xs transition-colors ${theme === 'dark' ? 'bg-zinc-800/70 hover:bg-zinc-800' : 'bg-zinc-50 hover:bg-zinc-100'}`}>
-                        <div className="flex items-center gap-1.5">
-                          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${CORES[ev.agenda % CORES.length]}`} />
-                          <span className="text-zinc-500 tabular-nums shrink-0">{ev.diaTodo ? 'Dia todo' : hora(ev.inicio)}</span>
+                  {evs.length === 0 && <p className="text-xs text-zinc-400">Livre</p>}
+                  {/* Altura máxima de uns 4 compromissos; passou disso, rola dentro do próprio dia */}
+                  <div data-lista className="space-y-1.5 max-h-[244px] overflow-y-auto overscroll-contain pr-1 -mr-1 [scrollbar-width:thin]">
+                    {evs.map(ev => {
+                      const nomeAgenda = res?.ok ? res.agendas[ev.agenda] : undefined
+                      // Cartão inteiro na cor da agenda, como no Google Agenda
+                      return (
+                        <div key={ev.id + k} title={[ev.titulo, ev.local, nomeAgenda].filter(Boolean).join(' · ')}
+                          className="rounded-lg px-2 py-1.5 text-xs text-white shadow-sm" style={{ backgroundColor: corDaAgenda(nomeAgenda, ev.agenda) }}>
+                          <div className="font-semibold leading-snug break-words">{ev.titulo}</div>
+                          <div className="opacity-90 tabular-nums mt-0.5">{ev.diaTodo ? 'Dia todo' : `${hora(ev.inicio)} – ${hora(ev.fim)}`}</div>
+                          {ev.local && <div className="flex items-start gap-1 opacity-90 mt-0.5 break-words"><MapPin size={11} className="shrink-0 mt-px" /><span>{ev.local}</span></div>}
                         </div>
-                        <div className="font-medium leading-snug mt-0.5 line-clamp-2">{ev.titulo}</div>
-                        {ev.local && <div className="flex items-center gap-1 text-zinc-500 mt-0.5 truncate"><MapPin size={11} className="shrink-0" /><span className="truncate">{ev.local}</span></div>}
-                      </a>
-                    ))}
+                      )
+                    })}
                   </div>
                 </div>
               )
             })}
           </div>
-          {res?.ok && res.eventos.length === 0 && <p className="md:hidden px-5 py-4 text-[13px] text-zinc-500">Nenhum compromisso nesta semana.</p>}
           {res?.ok && res.avisos.length > 0 && (
             <p className={`flex items-start gap-1.5 px-5 py-2.5 border-t ${linha} text-xs text-amber-600 dark:text-amber-400`}><AlertTriangle size={13} className="shrink-0 mt-px" /> Algumas agendas não foram lidas: {res.avisos.join(' · ')}</p>
           )}
