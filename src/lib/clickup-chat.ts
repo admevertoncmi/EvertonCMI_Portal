@@ -9,6 +9,14 @@ import { getAdminSupabase } from '@/lib/supabase'
 // '6-900702112393-8' hoje é o canal de Decupagem e os avisos de admin caíam lá.
 const CHAT_GERAL = (process.env.CLICKUP_CHAT_GERAL || '').trim()
 
+// Canal "Central de Ajustes": recebe os pedidos de ajuste dos clientes (e o aviso de cancelamento).
+// Vem da variável CLICKUP_CHAT_AJUSTES; sem ela, esses avisos vão para o canal dos admins, como os demais.
+const CHAT_AJUSTES = (process.env.CLICKUP_CHAT_AJUSTES || '').trim()
+
+export async function chatsDeAjustes(): Promise<string[]> {
+  return CHAT_AJUSTES ? [CHAT_AJUSTES] : chatsDosAdmins()
+}
+
 export async function chatsDosAdmins(): Promise<string[]> {
   try {
     const { data } = await getAdminSupabase().from('perfis_equipe').select('telegram_thread_id').ilike('role', 'admin')

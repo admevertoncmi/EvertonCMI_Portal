@@ -2,7 +2,7 @@
 
 import { getAdminSupabase } from '@/lib/supabase'
 import { requireClientePorToken } from '@/lib/auth-guard'
-import { enviarClickUpChat } from '@/lib/clickup-chat'
+import { enviarClickUpChat, chatsDeAjustes } from '@/lib/clickup-chat'
 import { avisarEquipe } from '@/lib/notificar-equipe'
 import { criarUploadAnexo, inserirMensagem, lerConversa, contarNaoLidas, transcreverAudio, type AnexoTipo, type NovaMensagem } from '@/lib/conversa'
 
@@ -97,7 +97,9 @@ export async function enviarMensagemPortal(token: string, materialId: string, ms
       await avisarEquipe({
         materialId, tipo: msg.ajuste ? 'ajuste' : 'mensagem', titulo, texto: `${material.titulo}${trecho}`,
         paraAdmins: true, paraResponsaveis: true, whatsapp: true,
-        clickup: { texto: ck, incluirAdmins: !msg.ajuste },
+        // pedido de ajuste: o aviso dos gestores vai para a Central de Ajustes (tela do portal) e o decupador não
+        // recebe, porque ajuste é trabalho de edição/design (sem isso ele caía no canal de Decupagem)
+        clickup: { texto: ck, incluirAdmins: !msg.ajuste, semDecupador: !!msg.ajuste },
       })
     }
   } catch (e) {
@@ -131,7 +133,7 @@ export async function registrarLogPortal(token: string, materialId: string, even
   await admin.from('logs_acesso').insert([{ material_id: materialId, evento: String(evento).slice(0, 300) }])
 }
 
-export async function notificarEquipePortal(token: string, mensagem: string) {
+export async function notificarEquipePortal(token: string, mensagem: string, canal: 'geral' | 'ajustes' = 'geral') {
   await requireClientePorToken(token)
-  return enviarClickUpChat(String(mensagem).slice(0, 4000))
+  return enviarClickUpChat(String(mensagem).slice(0, 4000), canal === 'ajustes' ? await chatsDeAjustes() : undefined)
 }

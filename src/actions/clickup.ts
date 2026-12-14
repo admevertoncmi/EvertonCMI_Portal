@@ -1,11 +1,17 @@
 "use server"
 
 import { requireEquipe } from '@/lib/auth-guard'
-import { enviarClickUpChat } from '@/lib/clickup-chat'
+import { enviarClickUpChat, chatsDeAjustes } from '@/lib/clickup-chat'
 
 export async function notificarClickUpChat(mensagem: string, chatId?: string) {
   await requireEquipe()
   return enviarClickUpChat(mensagem, chatId)
+}
+
+/** Aviso para o canal Central de Ajustes do ClickUp */
+export async function notificarClickUpAjustes(mensagem: string) {
+  await requireEquipe()
+  return enviarClickUpChat(String(mensagem).slice(0, 4000), await chatsDeAjustes())
 }
 
 export async function getClickUpTaskAndSubtasks(taskId: string) {

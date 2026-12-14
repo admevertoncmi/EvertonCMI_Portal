@@ -13,6 +13,7 @@ import { Avatar, CampoResponsaveis, CampoStatus, CampoEntrega } from '@/componen
 import { notificarClickUpChat, getClickUpTaskAndSubtasks, getClickUpTask } from '@/actions/clickup'
 import { notificarWhatsApp, buscarGruposWhatsApp } from '@/actions/whatsapp'
 import { useAdminData } from '@/hooks/useAdminData'
+import { QuadroKanban, type DecisaoQuadro } from '@/components/kanban/QuadroKanban'
 import { prontoParaPostar } from '@/lib/status-material'
 import { getDriveFolderFiles, getDriveFolderItems } from '@/actions/google'
 import { AnexadorInstrucao, ListaAnexos } from '@/components/AnexosInstrucao'
@@ -29,7 +30,7 @@ import { BotaoTopo } from '@/components/BotaoTopo'
 import { PresencaEquipe } from '@/components/PresencaEquipe'
 import { AgendaSemanal } from '@/components/AgendaSemanal'
 import { prepararFoto, comTipoCerto } from '@/lib/preparar-imagem'
-import { useState, useCallback, useEffect, useMemo, useRef, startTransition } from 'react'
+import { useState, useCallback, useEffect, useMemo, useRef, startTransition, Fragment } from 'react'
 import { createPortal } from 'react-dom'
 import useEmblaCarousel from 'embla-carousel-react'
 import dynamic from 'next/dynamic'
@@ -48,7 +49,7 @@ import {
   Upload, Bell, Eye, UploadCloud, CheckCircle2, ClipboardCheck,
   ListTodo, FileText, LayoutList, Archive, Edit3, Tag, Check, AlertCircle, Menu, Loader2, Activity, Settings,
   FileVideo, Image as ImageIcon, ChevronDown, PlayCircle, PenTool, Sun, Moon, Flame, AlertTriangle, GripVertical, List
-, Save, ChevronLeft, PieChart, Building2, Flag, Palette, SendHorizontal, CheckCheck, UserPlus, Clapperboard, Images, MoreHorizontal, Home, LogIn, FolderOpen, Paperclip } from 'lucide-react'
+, Save, ChevronLeft, PieChart, Building2, Flag, Palette, SendHorizontal, CheckCheck, UserPlus, Clapperboard, Images, MoreHorizontal, Home, LogIn, FolderOpen, Paperclip, SquareKanban } from 'lucide-react'
 
 export interface Cliente { id: string; nome: string; telefone: string; token_magico: string; wpp_suporte?: string; ciclos_contratados?: number; logo_url?: string; cor_marca?: string; whatsapp_group_id?: string; }
 export interface EquipeMember { id: string; email: string; nome?: string; role: 'admin' | 'editor' | 'planner' | 'designer'; telegram_thread_id?: string; created_at?: string; foto_url?: string | null; whatsapp?: string | null; }
@@ -423,6 +424,13 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   // Subpáginas de Planejamento e Relatórios (cada etapa/bloco abre na sua própria página)
   const [planSub, setPlanSubState] = useState<PlanSub>('analise')
   const [relSub, setRelSubState] = useState<RelSub>('resumo')
+  // Planner: ver as etapas em lista (uma por página) ou em quadro (todas lado a lado). A escolha fica guardada.
+  const [vistaPlanner, setVistaPlannerState] = useState<'lista' | 'quadro'>('lista')
+  useEffect(() => { try { if (localStorage.getItem('planner-vista') === 'quadro') setVistaPlannerState('quadro'); } catch { /* ignora */ } }, []);
+  const setVistaPlanner = (v: 'lista' | 'quadro') => { setVistaPlannerState(v); try { localStorage.setItem('planner-vista', v); } catch { /* ignora */ } };
+  // Ciclo aberto pelo quadro (painel lateral com as tarefas dele)
+  const [cicloAberto, setCicloAberto] = useState<{ clienteId: string; ciclo: string } | null>(null)
+  const [filtroQuadro, setFiltroQuadro] = useState<{ clienteId: string; ciclo: string }>({ clienteId: '', ciclo: '' })
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -644,6 +652,10 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const [batchScheduleDate, setBatchScheduleDate] = useState<string>('');
   const [newDriveLink, setNewDriveLink] = useState('')
   const [isLinkBrutoModalOpen, setIsLinkBrutoModalOpen] = useState(false)
+  // A janela de link tem dois usos: "material" (o gestor entrega o material já decupado, como se fosse o decupador)
+  // e "pasta" (a pasta com o material gravado, que o decupador usa quando a tarefa é delegada a ele)
+  const [linkModo, setLinkModo] = useState<'material' | 'pasta'>('material')
+  const [linkAlvos, setLinkAlvos] = useState<Material[]>([])
   const [newLinkBruto, setNewLinkBruto] = useState('')
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [zoomMode, setZoomMode] = useState<'fit' | 'fill'>('fit');
@@ -1380,6 +1392,35 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       setSalvandoRoteiro(false);
     }
   }
+
+  const abrirLinkMaterial = (itens: Material[]) => {
+    if (!itens.length) return;
+    setLinkModo('material'); setLinkAlvos(itens); setSelectedMaterial(itens[0]);
+    setNewLinkBruto(itens.length === 1 ? (itens[0].link_organizado || '') : (itens.every(i => i.link_organizado && i.link_organizado === itens[0].link_organizado) ? itens[0].link_organizado! : ''));
+    setIsLinkBrutoModalOpen(true);
+  };
+  const abrirPastaMaterial = (m: Material) => {
+    setLinkModo('pasta'); setLinkAlvos([m]); setSelectedMaterial(m); setNewLinkBruto(m.link_bruto || ''); setIsLinkBrutoModalOpen(true);
+  };
+  // Tarefas que ainda não chegaram em "Material decupado": ao receber o link, vão para lá
+  const ANTES_DO_DECUPADO = ['roteiro_aprovado', 'planejamento', 'em_organizacao', 'faltando_material', 'verificar_material'];
+  const salvarLinkMaterial = async () => {
+    const url = newLinkBruto.trim();
+    if (!url || !linkAlvos.length) return;
+    setLoading(true);
+    const avanca = (m: Material) => ANTES_DO_DECUPADO.includes(m.status) || filaRoteirosAprovados.some(x => x.id === m.id);
+    const res = await Promise.all(linkAlvos.map(m => supabase.from('materiais').update(avanca(m) ? { link_organizado: url, status: 'organizado' } : { link_organizado: url }).eq('id', m.id)));
+    const erro = res.find(r => r.error)?.error;
+    if (erro) toast.error(`Não foi possível salvar o link. ${erro.message}`);
+    else {
+      const movidas = linkAlvos.filter(avanca).length;
+      linkAlvos.forEach(m => registrarLogAdmin(m.id, avanca(m) ? '📁 Material decupado entregue pelo gestor' : '📁 Link do material decupado atualizado'));
+      toast.success(movidas ? `${qtd(movidas, 'tarefa foi', 'tarefas foram')} para Material decupado!` : 'Link atualizado!');
+      setIsLinkBrutoModalOpen(false);
+      loadData();
+    }
+    setLoading(false);
+  };
 
   const handleUpdateLinkBruto = async () => {
     if (!selectedMaterial) return; setLoading(true);
@@ -2212,8 +2253,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     { key: 'decupagem', label: 'Decupagem', full: 'em decupagem', dot: 'bg-indigo-500' },
     { key: 'producao', label: 'Produção', full: 'em produção', dot: 'bg-blue-500' },
     { key: 'revisao', label: 'Validação', full: 'em validação', dot: 'bg-purple-500' },
-    { key: 'portal', label: 'Portal', full: 'no portal do cliente', dot: 'bg-amber-500' },
-    { key: 'ajustes', label: 'Ajustes', full: 'com ajuste', dot: 'bg-red-500' },
+    { key: 'portal', label: 'Portal do cliente', full: 'no portal do cliente', dot: 'bg-amber-500' },
+    { key: 'ajustes', label: 'Ajustes do cliente', full: 'com ajuste', dot: 'bg-red-500' },
     { key: 'aprovado', label: 'Aprovados', full: 'aprovados', dot: 'bg-green-500' },
   ] as const;
   type PipelineCounts = Record<(typeof PIPELINE)[number]['key'], number>;
@@ -2279,7 +2320,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     else filtrarInicio('aprovados', clienteId);
   };
 
-  const PIPELINE_GRID = 'lg:grid lg:grid-cols-[repeat(7,76px)] lg:items-center lg:shrink-0';
+  const PIPELINE_GRID = 'lg:grid lg:grid-cols-[repeat(7,84px)] xl:grid-cols-[repeat(7,96px)] lg:gap-x-3 xl:gap-x-4 lg:items-center lg:shrink-0';
   // Desktop: colunas fixas, alinhadas com o cabeçalho. Zero vira um traço apagado, então nada muda de lugar.
   // Com clienteId, cada número vira botão que leva aos itens daquele cliente.
   const pipelineCols = (c: PipelineCounts, clienteId?: string) => (
@@ -2305,7 +2346,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     <div className={`hidden lg:flex items-center gap-4 px-5 py-2.5 text-[11px] font-semibold tracking-wider uppercase text-zinc-400 border-b ${theme === 'dark' ? 'border-zinc-800' : 'border-zinc-100'}`}>
       <span className="flex-1">Cliente</span>
       <div className={PIPELINE_GRID}>
-        {PIPELINE.map(p => <span key={p.key} className="text-center">{p.label}</span>)}
+        {PIPELINE.map(p => <span key={p.key} className="text-center leading-tight">{p.label}</span>)}
       </div>
     </div>
   );
@@ -2401,7 +2442,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const clientGroup = (key: string, nome: string, count: string, body: React.ReactNode, accent?: string) => {
     const collapsed = !openGroups.includes(key);
     return (
-      <div key={key} className={`${tc.bgCard} rounded-2xl border ${tc.borderStrong} overflow-visible`}>
+      <div key={key} id={`grupo-${key}`} className={`${tc.bgCard} rounded-2xl border ${tc.borderStrong} overflow-visible scroll-mt-24`}>
         <button type="button" onClick={() => setOpenGroups(prev => collapsed ? [...prev, key] : prev.filter(k => k !== key))} className={`w-full flex items-center gap-3 px-5 py-4 text-left ${collapsed ? '' : `border-b ${tc.borderStrong}`}`}>
           {accent && <span className={`w-[3px] h-5 rounded-full ${accent}`} />}
           {clientInitial(nome)}
@@ -3082,22 +3123,298 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             const pastaBtn = (m: Material) => m.link_organizado
               ? <IconAction icon={ExternalLink} label="Abrir pasta decupada" onClick={() => openUrl(m.link_organizado!)} />
               : m.link_bruto
-                ? <IconAction icon={ExternalLink} label="Abrir pasta bruta" onClick={() => openUrl(m.link_bruto!)} />
+                ? <IconAction icon={ExternalLink} label="Abrir pasta do material" onClick={() => openUrl(m.link_bruto!)} />
                 : <IconAction icon={ExternalLink} label="Sem pasta" disabled />;
+
+            // ===== Quadro (Kanban): um cartão por ciclo de cliente em cada etapa =====
+            type CartaoCiclo = { id: string; coluna: PlanSub; clienteId: string; clienteNome: string; ciclo: string; itens: Material[] };
+            const ETAPAS_QUADRO: { id: PlanSub; grupos: Record<string, any>; vazio: string }[] = [
+              { id: 'analise', grupos: groupedAnaliseRoteiro, vazio: 'Nenhum roteiro em análise' },
+              { id: 'aprovados', grupos: groupedRoteiros, vazio: 'Nenhum roteiro aprovado' },
+              { id: 'decupagem', grupos: groupedEmDecupagem, vazio: 'Nada com o decupador' },
+              { id: 'problemas', grupos: groupedProblemasDecupagem, vazio: 'Nenhum problema' },
+              { id: 'decupado', grupos: groupedProducao, vazio: 'Nenhuma pasta pronta' },
+            ];
+            const numCiclo = (l: string) => parseInt(l.replace(/\D/g, '')) || 0;
+            const cartoesQuadro: CartaoCiclo[] = ETAPAS_QUADRO.flatMap(({ id, grupos }) =>
+              Object.entries(grupos).flatMap(([clienteId, g]: [string, any]) =>
+                Object.entries(g.ciclos).map(([ciclo, d]: [string, any]) => ({ id: `${id}|${clienteId}|${ciclo}`, coluna: id, clienteId, clienteNome: g.cliente?.nome || 'S/N', ciclo, itens: d.itens as Material[] }))
+              ).sort((a, b) => a.clienteNome.localeCompare(b.clienteNome, 'pt-BR') || numCiclo(a.ciclo) - numCiclo(b.ciclo))
+            );
+            const colunasQuadro = ETAPAS_QUADRO.map(e => {
+              const s = PLAN_SUBS.find(x => x.id === e.id)!;
+              return { id: e.id, titulo: s.label, cor: s.dot, contagem: planCounts[e.id], vazio: e.vazio };
+            });
+            const unidadeDe = (col: PlanSub): [string, string] => col === 'analise' || col === 'aprovados' ? ['roteiro', 'roteiros'] : ['tarefa', 'tarefas'];
+            const fmtDia = (d: string) => { const [, mm, dd] = d.slice(0, 10).split('-'); return `${dd}/${mm}`; };
+            const chipCartao = (txt: string, cls: string) => <span className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md ${cls}`}>{txt}</span>;
+
+            const cartaoCiclo = (c: CartaoCiclo) => {
+              const ids = Array.from(new Set(c.itens.flatMap(responsaveisDe)));
+              const pessoas = ids.map(id => membros.find(mb => mb.id === id)).filter(Boolean) as MembroComNome[];
+              const prazos = c.itens.map(m => m.data_limite ? String(m.data_limite).slice(0, 10) : '').filter(Boolean).sort();
+              const proximo = prazos[0];
+              const atrasado = !!proximo && isDateLate(proximo);
+              const novas = c.itens.reduce((a, m) => a + (msgsNaoLidas[m.id] || 0), 0);
+              const semLink = c.itens.filter(m => !m.link_bruto).length;
+              const decupadores = Array.from(new Set(c.itens.map(m => m.planner_id).filter(Boolean))).map(id => membros.find(mb => mb.id === id)?.nome?.split(' ')[0]).filter(Boolean);
+              const chips: React.ReactNode[] = [];
+              if (c.coluna === 'aprovados') chips.push(chipCartao('Aguardando decupagem', 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400'));
+              if (c.coluna === 'decupagem') chips.push(semLink ? chipCartao(`${semLink} sem pasta do material`, 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400') : chipCartao(decupadores.length ? `Com ${decupadores.join(', ')}` : 'Com o decupador', 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400'));
+              if (c.coluna === 'problemas') {
+                const faltando = c.itens.filter(m => m.status === 'faltando_material').length;
+                const verificar = c.itens.length - faltando;
+                if (faltando) chips.push(chipCartao(`${faltando} material faltando`, 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400'));
+                if (verificar) chips.push(chipCartao(`${verificar} verificar material`, 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400'));
+              }
+              if (c.coluna === 'decupado') chips.push(chipCartao('Drive pronto', 'bg-purple-50 text-purple-700 dark:bg-purple-900/20 dark:text-purple-400'));
+              const [sing, plur] = unidadeDe(c.coluna);
+              return (
+                <div className={`${tc.bgCard} border ${tc.borderStrong} rounded-xl p-3 flex flex-col gap-2 text-left transition-[border-color,box-shadow] duration-150 hover:shadow-[0_4px_12px_rgba(12,16,32,0.08)] ${theme === 'dark' ? 'hover:border-zinc-500' : 'hover:border-zinc-300'} ${atrasado ? 'border-l-[3px] border-l-red-500' : ''}`}>
+                  <div className="flex items-center gap-2 min-w-0">
+                    {clientInitial(c.clienteNome)}
+                    <span className="font-semibold text-[14px] leading-tight truncate">{c.clienteNome}</span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[12.5px] text-zinc-500">
+                    <Calendar size={13} className="shrink-0" />
+                    <span className="truncate">{fmtCiclo(c.ciclo)} · {qtd(c.itens.length, sing, plur)}</span>
+                  </div>
+                  {(chips.length > 0 || novas > 0) && (
+                    <div className="flex flex-wrap gap-1">
+                      {chips.map((ch, i) => <Fragment key={i}>{ch}</Fragment>)}
+                      {novas > 0 && chipCartao(novas === 1 ? '1 mensagem nova' : `${novas} mensagens novas`, 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft')}
+                    </div>
+                  )}
+                  <div className={`flex items-center gap-2 pt-2 mt-0.5 border-t ${tc.border}`}>
+                    {pessoas.length ? (
+                      <div className="flex -space-x-1.5">
+                        {pessoas.slice(0, 3).map(p => <Avatar key={p.id} pessoa={p} tamanho={22} className={`ring-2 ${theme === 'dark' ? 'ring-zinc-900' : 'ring-white'}`} />)}
+                        {pessoas.length > 3 && <span className={`w-[22px] h-[22px] rounded-full text-[10px] font-semibold inline-flex items-center justify-center ring-2 ${theme === 'dark' ? 'bg-zinc-800 text-zinc-300 ring-zinc-900' : 'bg-zinc-100 text-zinc-600 ring-white'}`}>+{pessoas.length - 3}</span>}
+                      </div>
+                    ) : <span className="text-xs text-zinc-400">Sem responsável</span>}
+                    <span className={`ml-auto text-xs whitespace-nowrap ${atrasado ? 'text-red-500 font-semibold' : 'text-zinc-500'}`} title={proximo ? (atrasado ? 'Prazo mais próximo, já passou' : 'Prazo mais próximo') : 'Sem prazo'}>
+                      {proximo ? `${atrasado ? 'Atrasado · ' : ''}${fmtDia(proximo)}` : 'Sem prazo'}
+                    </span>
+                  </div>
+                </div>
+              );
+            };
+
+            const abrirDelegacaoDecupador = (c: { clienteId: string; ciclo: string; clienteNome: string; itens: Material[] }) => {
+              setCicloAberto(null);
+              setDelegationType('planner');
+              setSelectedCicloDelegation({ clienteId: c.clienteId, ciclo: c.ciclo, itens: c.itens, clienteNome: c.clienteNome });
+              setSelectedItemsToDelegate(c.itens.map(i => i.id));
+              setNewLinkBruto(c.itens.find(i => i.link_bruto)?.link_bruto || '');
+              setDelegationDeadline(''); setDelegationDeadlineEditor(''); setDelegationDeadlineDesigner('');
+              setIsDelegateModalOpen(true);
+            };
+            // Muda todas as tarefas do ciclo de uma vez; o aviso traz "Desfazer"
+            const moverTarefas = async (itens: Material[], patch: Partial<Material>, destino: string, unidade: [string, string]) => {
+              const antes = itens.map(m => ({ m: { ...m, ...patch } as Material, prev: Object.fromEntries(Object.keys(patch).map(k => [k, (m as any)[k]])) as Partial<Material> }));
+              const ok = await Promise.all(itens.map(m => atualizarCamposTarefa(m, patch)));
+              if (!ok.every(Boolean)) return;
+              itens.forEach(m => registrarLogAdmin(m.id, `↪ Movida no quadro para ${destino}`));
+              toast.success(`${qtd(itens.length, unidade[0], unidade[1])} em ${destino}.`, {
+                action: { label: 'Desfazer', onClick: async () => { const r = await Promise.all(antes.map(({ m, prev }) => atualizarCamposTarefa(m, prev))); if (r.every(Boolean)) { antes.forEach(({ m }) => registrarLogAdmin(m.id, '↩ Movimento no quadro desfeito')); toast.success('Desfeito.'); } } },
+              });
+            };
+            const nomeEtapa = (id: string) => PLAN_SUBS.find(x => x.id === id)?.label || id;
+            // Regras de soltar, iguais para um ciclo inteiro ou para um roteiro só (filtro de cliente e ciclo)
+            const decidirSoltar = (alvo: { clienteId: string; ciclo: string; clienteNome: string; itens: Material[] }, coluna: PlanSub, para: string, de: string, novoId: string, umSo: boolean): DecisaoQuadro => {
+              const mover = (patch: Partial<Material>): DecisaoQuadro => ({ mover: () => { moverTarefas(alvo.itens, patch, nomeEtapa(para), unidadeDe(coluna)); return novoId; } });
+              const onde = umSo ? 'Abra a tarefa' : 'Abra o ciclo';
+              if (de === 'analise' && para === 'aprovados') return mover({ status: 'roteiro_aprovado' });
+              if (de === 'aprovados' && para === 'analise') return mover({ status: 'analise_roteiro' });
+              if (de === 'aprovados' && para === 'decupagem') return { voltar: true, depois: () => abrirDelegacaoDecupador(alvo) };
+              if (de === 'decupagem' && para === 'aprovados') return mover({ status: 'roteiro_aprovado', planner_id: null });
+              // Soltar em Material decupado = o gestor entrega o material decupado: abre a janela do Link
+              if (para === 'decupado' && (de === 'aprovados' || de === 'decupagem' || de === 'problemas')) return { voltar: true, depois: () => abrirLinkMaterial(alvo.itens) };
+              if (para === 'problemas') return { voltar: true, aviso: 'Quem marca problema é o decupador.' };
+              if (de === 'problemas') return { voltar: true, aviso: umSo ? 'Abra a tarefa na lista e use "Resolver problema".' : `${onde} e use "Resolver problema" em cada tarefa.` };
+              if (de === 'decupado' && para === 'decupagem') return { voltar: true, aviso: umSo ? 'Use "Devolver ao decupador" na lista.' : `${onde} e use "Devolver ao decupador" em cada tarefa.` };
+              return { voltar: true, aviso: `Não dá para mover de ${nomeEtapa(de)} direto para ${nomeEtapa(para)}.` };
+            };
+            const soltarCiclo = (c: CartaoCiclo, para: string, de: string): DecisaoQuadro =>
+              decidirSoltar(c, c.coluna, para, de, `${para}|${c.clienteId}|${c.ciclo}`, false);
+
+            // ===== Filtros do quadro: com cliente e ciclo escolhidos, cada roteiro vira um cartão =====
+            const clientesNoQuadro = Array.from(new Map(cartoesQuadro.map(c => [c.clienteId, c.clienteNome])).entries()).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
+            const filtroCliente = clientesNoQuadro.some(([id]) => id === filtroQuadro.clienteId) ? filtroQuadro.clienteId : '';
+            const ciclosDoCliente = Array.from(new Set(cartoesQuadro.filter(c => c.clienteId === filtroCliente).map(c => c.ciclo))).sort((a, b) => numCiclo(a) - numCiclo(b));
+            const filtroCiclo = filtroCliente && ciclosDoCliente.includes(filtroQuadro.ciclo) ? filtroQuadro.ciclo : '';
+            const cartoesFiltrados = filtroCliente ? cartoesQuadro.filter(c => c.clienteId === filtroCliente) : cartoesQuadro;
+            type CartaoTarefa = { id: string; coluna: PlanSub; m: Material; ciclo: CartaoCiclo };
+            const cartoesTarefa: CartaoTarefa[] = filtroCiclo
+              ? cartoesFiltrados.filter(c => c.ciclo === filtroCiclo).flatMap(c => c.itens.map(m => ({ id: m.id, coluna: c.coluna, m, ciclo: c })))
+              : [];
+            const cartaoTarefa = ({ m, coluna }: CartaoTarefa) => {
+              const pessoas = responsaveisDe(m).map(id => membros.find(mb => mb.id === id)).filter(Boolean) as MembroComNome[];
+              const prazo = m.data_limite ? String(m.data_limite).slice(0, 10) : '';
+              const atrasado = !!prazo && isDateLate(prazo);
+              const novas = msgsNaoLidas[m.id] || 0;
+              const chip =
+                coluna === 'aprovados' ? chipCartao('Aguardando decupagem', 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400')
+                : coluna === 'decupagem' ? (m.link_bruto ? chipCartao(m.planner_id ? `Com ${membros.find(mb => mb.id === m.planner_id)?.nome?.split(' ')[0] || 'o decupador'}` : 'Com o decupador', 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400') : chipCartao('Sem pasta do material', 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400'))
+                : coluna === 'problemas' ? chipCartao(m.status === 'faltando_material' ? 'Material faltando' : 'Verificar material', 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400')
+                : coluna === 'decupado' ? chipCartao('Drive pronto', 'bg-purple-50 text-purple-700 dark:bg-purple-900/20 dark:text-purple-400')
+                : null;
+              return (
+                <div className={`${tc.bgCard} border ${tc.borderStrong} rounded-xl p-3 flex flex-col gap-2 text-left transition-[border-color,box-shadow] duration-150 hover:shadow-[0_4px_12px_rgba(12,16,32,0.08)] ${theme === 'dark' ? 'hover:border-zinc-500' : 'hover:border-zinc-300'} ${atrasado ? 'border-l-[3px] border-l-red-500' : ''}`}>
+                  <span className="font-medium text-[14px] leading-snug line-clamp-2 break-words">{m.titulo || '(sem título)'}</span>
+                  {(chip || novas > 0) && (
+                    <div className="flex flex-wrap gap-1">
+                      {chip}
+                      {novas > 0 && chipCartao(novas === 1 ? '1 mensagem nova' : `${novas} mensagens novas`, 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft')}
+                    </div>
+                  )}
+                  <div className={`flex items-center gap-2 pt-2 mt-0.5 border-t ${tc.border}`}>
+                    {pessoas.length ? (
+                      <div className="flex -space-x-1.5">
+                        {pessoas.slice(0, 3).map(p => <Avatar key={p.id} pessoa={p} tamanho={22} className={`ring-2 ${theme === 'dark' ? 'ring-zinc-900' : 'ring-white'}`} />)}
+                        {pessoas.length > 3 && <span className={`w-[22px] h-[22px] rounded-full text-[10px] font-semibold inline-flex items-center justify-center ring-2 ${theme === 'dark' ? 'bg-zinc-800 text-zinc-300 ring-zinc-900' : 'bg-zinc-100 text-zinc-600 ring-white'}`}>+{pessoas.length - 3}</span>}
+                      </div>
+                    ) : <span className="text-xs text-zinc-400">Sem responsável</span>}
+                    <span className={`ml-auto text-xs whitespace-nowrap ${atrasado ? 'text-red-500 font-semibold' : 'text-zinc-500'}`}>
+                      {prazo ? `${atrasado ? 'Atrasada · ' : ''}${fmtDia(prazo)}` : 'Sem prazo'}
+                    </span>
+                  </div>
+                </div>
+              );
+            };
+            const soltarTarefa = (c: CartaoTarefa, para: string, de: string): DecisaoQuadro =>
+              decidirSoltar({ ...c.ciclo, itens: [c.m] }, c.coluna, para, de, c.m.id, true);
+            const seletor = `h-9 pl-3 pr-8 rounded-[10px] border ${tc.borderStrong} ${tc.bgCard} text-[13px] outline-none focus:border-brand min-w-0`;
+            const filtrosQuadro = (
+              <div className="flex flex-wrap items-center gap-2 mb-4">
+                <select aria-label="Filtrar por cliente" className={`${seletor} flex-1 sm:flex-none sm:w-56`} value={filtroCliente}
+                  onChange={(e) => setFiltroQuadro({ clienteId: e.target.value, ciclo: '' })}>
+                  <option value="">Todos os clientes</option>
+                  {clientesNoQuadro.map(([id, nome]) => <option key={id} value={id}>{nome}</option>)}
+                </select>
+                <select aria-label="Filtrar por ciclo" className={`${seletor} flex-1 sm:flex-none sm:w-44 disabled:opacity-50`} value={filtroCiclo} disabled={!filtroCliente}
+                  onChange={(e) => setFiltroQuadro({ clienteId: filtroCliente, ciclo: e.target.value })}>
+                  <option value="">{filtroCliente ? 'Todos os ciclos' : 'Escolha o cliente'}</option>
+                  {ciclosDoCliente.map(c => <option key={c} value={c}>{fmtCiclo(c)}</option>)}
+                </select>
+                {filtroCliente && <button type="button" onClick={() => setFiltroQuadro({ clienteId: '', ciclo: '' })} className="text-[13px] font-medium text-brand hover:underline underline-offset-4 px-1">Limpar</button>}
+                <span className="w-full sm:w-auto sm:ml-auto text-[12.5px] text-zinc-500">
+                  {filtroCiclo ? `${qtd(cartoesTarefa.length, 'roteiro', 'roteiros')} deste ciclo · arraste um por vez` : 'Cada cartão é um ciclo de cliente · escolha cliente e ciclo para ver roteiro por roteiro'}
+                </span>
+              </div>
+            );
+            const PREFIXO_GRUPO: Record<PlanSub, string> = { analise: 'analise', aprovados: 'rot', decupagem: 'emdec', problemas: 'prob', decupado: 'prod', manual: '' };
+            const verNaLista = (coluna: PlanSub, clienteId: string) => {
+              const key = `${PREFIXO_GRUPO[coluna]}-${clienteId}`;
+              setCicloAberto(null);
+              setVistaPlanner('lista');
+              setActiveTab('planejamento', coluna);
+              setOpenGroups(prev => prev.includes(key) ? prev : [...prev, key]);
+              setTimeout(() => document.getElementById(`grupo-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
+            };
+            const naVistaQuadro = vistaPlanner === 'quadro' && planSub !== 'manual';
+            const alternarVista = (
+              <div role="group" aria-label="Forma de ver" className={`inline-flex p-0.5 rounded-[10px] border ${tc.borderStrong} ${theme === 'dark' ? 'bg-zinc-900' : 'bg-white'}`}>
+                {([['lista', 'Lista', List], ['quadro', 'Quadro', SquareKanban]] as const).map(([v, label, Icone]) => {
+                  const on = vistaPlanner === v;
+                  return (
+                    <button key={v} type="button" aria-pressed={on} onClick={() => { setVistaPlanner(v); if (planSub === 'manual') setActiveTab('planejamento', 'analise'); }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-[7px] rounded-lg text-[13px] font-medium transition-colors ${on ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
+                      <Icone size={15} /> {label}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+            const totalQuadro = ETAPAS_QUADRO.reduce((a, e) => a + planCounts[e.id], 0);
+            const painelCiclo = cicloAberto && (() => {
+              const doCiclo = cartoesQuadro.filter(c => c.clienteId === cicloAberto.clienteId && c.ciclo === cicloAberto.ciclo);
+              const nome = doCiclo[0]?.clienteNome || clientes.find(cl => cl.id === cicloAberto.clienteId)?.nome || 'Cliente';
+              const total = doCiclo.reduce((a, c) => a + c.itens.length, 0);
+              return (
+                <div className="fixed inset-0 z-[9000] flex justify-end bg-zinc-950/30 animate-in fade-in duration-200" onClick={(e) => { if (e.target === e.currentTarget) setCicloAberto(null); }}>
+                  <div className={`${tc.bgCard} w-full md:w-[780px] h-full shadow-2xl flex flex-col text-left animate-in slide-in-from-right duration-300`}>
+                    <div className={`px-5 md:px-6 py-4 border-b ${tc.borderStrong} flex items-center gap-3 shrink-0`}>
+                      {clientInitial(nome)}
+                      <div className="flex-1 min-w-0">
+                        <h2 className="text-lg font-medium tracking-tight truncate">{nome} · {fmtCiclo(cicloAberto.ciclo)}</h2>
+                        <p className="text-[13px] text-zinc-500">{total ? `${qtd(total, 'tarefa', 'tarefas')} no Planner` : 'Este ciclo não tem mais tarefas no Planner.'}</p>
+                      </div>
+                      <IconAction icon={X} label="Fechar" onClick={() => setCicloAberto(null)} />
+                    </div>
+                    <div className="flex-1 overflow-y-auto px-4 md:px-6 py-4 space-y-5">
+                      {doCiclo.map(c => {
+                        const s = PLAN_SUBS.find(x => x.id === c.coluna)!;
+                        return (
+                          <section key={c.id}>
+                            <div className="flex items-center gap-2 mb-2">
+                              <span className={`w-2 h-2 rounded-full ${s.dot}`} />
+                              <h3 className="text-[13.5px] font-semibold">{s.label}</h3>
+                              <span className="text-xs text-zinc-500">{c.itens.length}</span>
+                              <span className="ml-auto flex items-center gap-1.5">
+                                {c.coluna === 'analise' && <IconAction icon={SendHorizontal} variant="soft" label="Enviar lote para o cliente" loading={loading} onClick={() => handleEnviarLoteRoteiroCliente(c.itens)} />}
+                                {c.coluna === 'aprovados' && <IconAction icon={Users} variant="soft" label="Delegar todos para o decupador" onClick={() => abrirDelegacaoDecupador(c)} />}
+                                <button type="button" onClick={() => verNaLista(c.coluna, c.clienteId)} className="text-[12.5px] font-medium text-brand hover:underline underline-offset-4 px-1">Ver na lista</button>
+                              </span>
+                            </div>
+                            {taskHead()}
+                            {c.itens.map(m => taskRow({ m }))}
+                          </section>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              );
+            })();
 
             return (
               <div className="max-w-7xl mx-auto text-left animate-in fade-in duration-300">
                 {pageHeader({
-                  title: sub.label, icon: head.icon, iconCls: head.cls, meta: head.meta, crumb: 'Planner',
+                  ...(naVistaQuadro
+                    ? { title: 'Quadro', icon: SquareKanban, iconCls: 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft', meta: `${qtd(totalQuadro, 'tarefa', 'tarefas')} · ${qtd(cartoesQuadro.length, 'ciclo', 'ciclos')}` }
+                    : { title: sub.label, icon: head.icon, iconCls: head.cls, meta: head.meta }),
+                  crumb: 'Planner',
                   actions: <>
+                    {alternarVista}
                     <IconAction icon={RefreshCw} label="Sincronizar com o ClickUp" loading={syncing} onClick={syncWithClickUp} />
                     <button onClick={() => setIsImportModalOpen(true)} className={btnInk}><Download size={16} /> Importar do ClickUp</button>
                   </>,
                 })}
-                {subTabs(PLAN_SUBS.map(s => ({ ...s, count: planCounts[s.id] })), planSub, (id) => setActiveTab('planejamento', id))}
+                {!naVistaQuadro && subTabs(PLAN_SUBS.map(s => ({ ...s, count: planCounts[s.id] })), planSub, (id) => setActiveTab('planejamento', id))}
+
+                {/* QUADRO: todas as etapas lado a lado, um cartão por ciclo */}
+                {naVistaQuadro && filtrosQuadro}
+                {naVistaQuadro && filtroCiclo && (
+                  <QuadroKanban
+                    key={`${filtroCliente}-${filtroCiclo}`}
+                    colunas={colunasQuadro.map(c => ({ ...c, contagem: undefined, vazio: 'Nenhum roteiro deste ciclo aqui' }))}
+                    cartoes={cartoesTarefa}
+                    renderCartao={cartaoTarefa}
+                    rotulo={(c) => `${c.m.titulo || 'Tarefa'}. Abrir tarefa`}
+                    aoSoltar={soltarTarefa}
+                    aoAbrir={(c) => openRoteiro(c.m)}
+                    colunaEmFoco={planSub}
+                    dark={theme === 'dark'}
+                  />
+                )}
+                {naVistaQuadro && !filtroCiclo && (
+                  <QuadroKanban
+                    key={filtroCliente || 'todos'}
+                    colunas={filtroCliente ? colunasQuadro.map(c => ({ ...c, contagem: undefined })) : colunasQuadro}
+                    cartoes={cartoesFiltrados}
+                    renderCartao={cartaoCiclo}
+                    rotulo={(c) => `${c.clienteNome}, ${fmtCiclo(c.ciclo)}, ${qtd(c.itens.length, ...unidadeDe(c.coluna))}. Abrir ciclo`}
+                    aoSoltar={soltarCiclo}
+                    aoAbrir={(c) => setCicloAberto({ clienteId: c.clienteId, ciclo: c.ciclo })}
+                    colunaEmFoco={planSub}
+                    dark={theme === 'dark'}
+                  />
+                )}
+                {painelCiclo}
 
                 {/* ROTEIROS EM ANÁLISE */}
-                {planSub === 'analise' && (Object.keys(groupedAnaliseRoteiro).length === 0 ? emptyState('Nenhum roteiro aguardando análise.') : (
+                {!naVistaQuadro && planSub === 'analise' && (Object.keys(groupedAnaliseRoteiro).length === 0 ? emptyState('Nenhum roteiro aguardando análise.') : (
                   <div className="space-y-4">
                     {Object.entries(groupedAnaliseRoteiro).map(([clienteId, group]) => clientGroup(`analise-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'roteiro', 'roteiros'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => (
@@ -3126,14 +3443,14 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 ))}
 
                 {/* ROTEIROS APROVADOS */}
-                {planSub === 'aprovados' && (Object.keys(groupedRoteiros).length === 0 ? emptyState('Nenhum roteiro aprovado aguardando delegação.') : (
+                {!naVistaQuadro && planSub === 'aprovados' && (Object.keys(groupedRoteiros).length === 0 ? emptyState('Nenhum roteiro aprovado aguardando delegação.') : (
                   <div className="space-y-4">
                     {Object.entries(groupedRoteiros).map(([clienteId, group]) => clientGroup(`rot-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'roteiro', 'roteiros'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => {
                         const delegar = (ids: string[]) => { setDelegationType('planner'); setSelectedCicloDelegation({ clienteId, ciclo: cicloLabel, itens: data.itens, clienteNome: group.cliente.nome }); setSelectedItemsToDelegate(ids); setNewLinkBruto(data.itens.find((i: any) => i.link_bruto)?.link_bruto || ''); setDelegationDeadline(''); setDelegationDeadlineEditor(''); setDelegationDeadlineDesigner(''); setIsDelegateModalOpen(true); };
                         return (
                           <div key={`rot-ciclo-${cicloLabel}`}>
-                            {cicloBar(cicloLabel, <IconAction icon={Users} variant="soft" label="Delegar todos para o decupador" onClick={() => delegar(data.itens.map((i: any) => i.id))} />)}
+                            {cicloBar(cicloLabel, <span className="flex items-center gap-1.5"><IconAction icon={Link} variant="soft" label="Link do material decupado para o ciclo todo" onClick={() => abrirLinkMaterial(data.itens)} /><IconAction icon={Users} variant="soft" label="Delegar todos para o decupador" onClick={() => delegar(data.itens.map((i: any) => i.id))} /></span>)}
                             {taskHead()}
                             <Droppable droppableId={`aprovado___${clienteId}___${cicloLabel}`}>
                               {(provided) => (
@@ -3142,9 +3459,9 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                                     <Draggable key={m.id} draggableId={m.id} index={idx}>
                                       {(dp, snapshot) => taskRow({
                                         m, drag: { provided: dp, snapshot },
-                                        status: m.link_bruto ? statusChip('Pronto para decupar', STATUS_INFO.aprovado.cls) : statusChip('Aguardando link bruto', STATUS_INFO.planejamento.cls),
+                                        status: statusChip('Aguardando decupagem', STATUS_INFO.aprovado.cls),
                                         actions: <>
-                                          <IconAction icon={Link} variant={m.link_bruto ? 'done' : 'line'} label={m.link_bruto ? 'Link bruto adicionado' : 'Adicionar link bruto'} onClick={() => { setSelectedMaterial(m); setNewLinkBruto(m.link_bruto || ''); setIsLinkBrutoModalOpen(true); }} />
+                                          <IconAction icon={Link} variant="line" label="Link do material decupado" onClick={() => abrirLinkMaterial([m])} />
                                           <IconAction icon={UserPlus} variant="ink" label="Delegar para o decupador" onClick={() => delegar([m.id])} />
                                         </>,
                                       })}
@@ -3162,7 +3479,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 ))}
 
                 {/* EM DECUPAGEM */}
-                {planSub === 'decupagem' && (Object.keys(groupedEmDecupagem).length === 0 ? emptyState('Nenhuma tarefa com o decupador no momento.') : (
+                {!naVistaQuadro && planSub === 'decupagem' && (Object.keys(groupedEmDecupagem).length === 0 ? emptyState('Nenhuma tarefa com o decupador no momento.') : (
                   <div className="space-y-4">
                     {Object.entries(groupedEmDecupagem).map(([clienteId, group]) => clientGroup(`emdec-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'tarefa', 'tarefas'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => (
@@ -3171,14 +3488,15 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                           {taskHead()}
                           {data.itens.map((m: Material) => taskRow({
                             m,
-                            status: !m.link_bruto ? statusChip('Falta link bruto', STATUS_INFO.faltando_material.cls) : statusChip(m.planner_id ? `Com ${membros.find(mb => mb.id === m.planner_id)?.nome?.split(' ')[0] || 'o decupador'}` : 'Com o decupador', STATUS_INFO.em_organizacao.cls),
+                            status: !m.link_bruto ? statusChip('Sem pasta do material', STATUS_INFO.faltando_material.cls) : statusChip(m.planner_id ? `Com ${membros.find(mb => mb.id === m.planner_id)?.nome?.split(' ')[0] || 'o decupador'}` : 'Com o decupador', STATUS_INFO.em_organizacao.cls),
                             actions: <>
                               {m.link_bruto
                                 ? pastaBtn(m)
-                                : <IconAction icon={Link} variant="ink" label="Adicionar link bruto" onClick={() => { setSelectedMaterial(m); setNewLinkBruto(''); setIsLinkBrutoModalOpen(true); }} />}
+                                : <IconAction icon={FolderOpen} variant="line" label="Pasta do material para o decupador" onClick={() => abrirPastaMaterial(m)} />}
+                              <IconAction icon={Link} variant="ink" label="Link do material decupado" onClick={() => abrirLinkMaterial([m])} />
                               {moreMenu(`dec-${m.id}`, [
                                 ...timelineItems(m),
-                                !!m.link_bruto && { icon: Link, label: 'Editar link bruto', onClick: () => { setSelectedMaterial(m); setNewLinkBruto(m.link_bruto || ''); setIsLinkBrutoModalOpen(true); } },
+                                !!m.link_bruto && { icon: FolderOpen, label: 'Editar pasta do material', onClick: () => abrirPastaMaterial(m) },
                                 { icon: RotateCcw, label: 'Devolver para aprovados', onClick: () => openResolveModal(m, 'planner') },
                                 !!m.planner_id && { icon: X, label: 'Cancelar delegação', onClick: () => handleCancelarDelegacaoDecupagem(m), danger: true },
                               ])}
@@ -3191,7 +3509,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 ))}
 
                 {/* PROBLEMAS */}
-                {planSub === 'problemas' && (Object.keys(groupedProblemasDecupagem).length === 0 ? emptyState('Nenhum problema reportado pelo decupador.') : (
+                {!naVistaQuadro && planSub === 'problemas' && (Object.keys(groupedProblemasDecupagem).length === 0 ? emptyState('Nenhum problema reportado pelo decupador.') : (
                   <div className="space-y-4">
                     {Object.entries(groupedProblemasDecupagem).map(([clienteId, group]) => clientGroup(`prob-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'tarefa', 'tarefas'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => (
@@ -3207,6 +3525,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                                 <IconAction icon={CheckCircle2} variant="ink" label="Resolver problema" onClick={() => openResolveModal(m)} />
                                 {moreMenu(`prob-${m.id}`, [
                                   ...timelineItems(m),
+                                  { icon: Link, label: 'Link do material decupado', onClick: () => abrirLinkMaterial([m]) },
                                   { icon: Archive, label: 'Arquivar tarefa', disabled: actionLoading === m.id, onClick: () => openConfirm('Arquivar tarefa', 'Deseja arquivar esta tarefa?', async () => { setActionLoading(m.id); await supabase.from('materiais').update({ status: 'concluido' }).eq('id', m.id); loadData(); setActionLoading(null); }, 'warning') },
                                 ])}
                               </>,
@@ -3227,7 +3546,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 ))}
 
                 {/* MATERIAL DECUPADO */}
-                {planSub === 'decupado' && (Object.keys(groupedProducao).length === 0 ? emptyState('Nenhuma pasta organizada pendente.') : (
+                {!naVistaQuadro && planSub === 'decupado' && (Object.keys(groupedProducao).length === 0 ? emptyState('Nenhuma pasta organizada pendente.') : (
                   <div className="space-y-4">
                     {Object.entries(groupedProducao).map(([clienteId, group]) => clientGroup(`prod-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'tarefa', 'tarefas'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => (
@@ -3241,7 +3560,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                               {pastaBtn(m)}
                               {moreMenu(`prod-${m.id}`, [
                                 ...timelineItems(m),
-                                { icon: Link, label: 'Editar link da pasta', onClick: () => { setSelectedMaterial(m); setNewLinkBruto(m.link_bruto || ''); setIsLinkBrutoModalOpen(true); } },
+                                { icon: Link, label: m.link_organizado ? 'Editar link do material' : 'Link do material decupado', onClick: () => abrirLinkMaterial([m]) },
                                 { icon: RotateCcw, label: 'Devolver ao decupador', onClick: () => openResolveModal(m, 'planner') },
                               ])}
                             </>,
@@ -3579,7 +3898,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                                                         !!m.link_drive && { icon: FileVideo, label: 'Ver vídeo', onClick: () => setPreviewUrl(m.link_drive || null) },
                                                         !!m.link_capa && { icon: ImageIcon, label: 'Ver capa', onClick: () => setPreviewUrl(m.link_capa || null) },
                                                         { icon: Activity, label: 'Visualizações do cliente', onClick: () => abrirLogsDoMaterial(m.id, m.titulo) },
-                                                        { icon: Link, label: m.link_bruto ? 'Editar link da pasta' : 'Adicionar link da pasta', onClick: () => { setSelectedMaterial(m); setNewLinkBruto(m.link_bruto || ''); setIsLinkBrutoModalOpen(true); } },
+                                                        { icon: Link, label: m.link_organizado ? 'Editar link do material' : 'Link do material decupado', onClick: () => abrirLinkMaterial([m]) },
                                                         !m.feedback_admin && { icon: Edit3, label: 'Adicionar instrução', onClick: editarInstrucao },
                                                         (m.status === 'organizado' || m.status === 'em_edicao') && { icon: RotateCcw, label: 'Devolver ao decupador', onClick: () => openResolveModal(m, 'planner') },
                                                         m.status !== 'concluido' && { icon: Archive, label: 'Arquivar', disabled: actionLoading === m.id, onClick: () => handleUpdateStatus(m.id, 'concluido') },
@@ -4317,7 +4636,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
 
               {delegationType === 'planner' && (
                 <div className="space-y-1">
-                  <label className={`text-[11px] font-semibold   ${tc.textMuted} ml-1`}>Link Bruto (Opcional)</label>
+                  <label className={`text-[11px] font-semibold   ${tc.textMuted} ml-1`}>Pasta do material (opcional)</label>
                   <input
                     type="text"
                     placeholder="https://drive.google.com/..."
@@ -4453,11 +4772,17 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       )}
 
       {isLinkBrutoModalOpen && selectedMaterial && (
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-300">
+        <div className="fixed inset-0 z-[10020] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-300">
           <div className={`${tc.bgCard} border ${theme === 'dark' ? 'border-zinc-800' : 'border-transparent'} w-[95%] max-w-md rounded-2xl p-5 md:p-8 shadow-2xl space-y-5 md:space-y-6 text-left`}>
-            <div className="flex justify-between items-center"><h3 className="text-xl md:text-2xl font-semibold ">Link Bruto</h3><button onClick={() => setIsLinkBrutoModalOpen(false)} className={`p-2 ${tc.bgHover} rounded-full`}><X size={20} /></button></div>
+            <div className="flex justify-between items-center"><h3 className="text-xl md:text-2xl font-semibold ">{linkModo === 'material' ? 'Link' : 'Pasta do material'}</h3><button onClick={() => setIsLinkBrutoModalOpen(false)} className={`p-2 ${tc.bgHover} rounded-full`}><X size={20} /></button></div>
             <div className="space-y-4">
-              <p className={`${tc.textMuted} text-sm font-medium`}>Insira o link da pasta com os materiais brutos gravados para esta tarefa.</p>
+              <p className={`${tc.textMuted} text-sm font-medium`}>{linkModo === 'material'
+                ? (linkAlvos.length > 1
+                  ? `Cole o link do material já decupado. O mesmo link vai para as ${linkAlvos.length} tarefas, e as que ainda não foram decupadas vão para Material decupado.`
+                  : (ANTES_DO_DECUPADO.includes(selectedMaterial.status) || filaRoteirosAprovados.some(x => x.id === selectedMaterial.id))
+                    ? 'Cole o link do material já decupado. A tarefa vai para Material decupado, como se você fosse o decupador.'
+                    : 'Cole o link do material já decupado desta tarefa.')
+                : 'Pasta com o material gravado. É onde o decupador pega o material para trabalhar.'}</p>
               <div className="flex flex-col gap-3">
                 <input className={`w-full py-3 px-4 ${theme === 'dark' ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'} border rounded-2xl font-bold outline-none focus:border-brand text-sm transition-colors`} placeholder="https://drive.google.com/..." value={newLinkBruto} onChange={e => setNewLinkBruto(e.target.value)} />
                 <div className="flex justify-center">
@@ -4465,8 +4790,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 </div>
               </div>
             </div>
-            <button onClick={handleUpdateLinkBruto} disabled={loading || !newLinkBruto} className="w-full py-4 bg-brand text-white rounded-2xl font-semibold text-[12px]  hover:brightness-90 flex items-center justify-center gap-2 disabled:opacity-50 transition-colors">
-              {loading ? <Loader2 size={16} className="animate-spin" /> : null} Salvar Link
+            <button onClick={linkModo === 'material' ? salvarLinkMaterial : handleUpdateLinkBruto} disabled={loading || !newLinkBruto.trim()} className="w-full py-4 bg-brand text-white rounded-2xl font-semibold text-[12px]  hover:brightness-90 flex items-center justify-center gap-2 disabled:opacity-50 transition-colors">
+              {loading ? <Loader2 size={16} className="animate-spin" /> : null} {linkModo === 'material' && linkAlvos.some(m => ANTES_DO_DECUPADO.includes(m.status) || filaRoteirosAprovados.some(x => x.id === m.id)) ? 'Salvar e marcar como decupado' : 'Salvar link'}
             </button>
           </div>
         </div>
@@ -4520,7 +4845,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               )}
 
               <div className="space-y-1">
-                <label className={`text-[11px] font-semibold ${tc.textMuted}   ml-2`}>Link Bruto (Opcional)</label>
+                <label className={`text-[11px] font-semibold ${tc.textMuted}   ml-2`}>Pasta do material (opcional)</label>
                 <div className="flex flex-col gap-2">
                   <input className={`w-full py-3 px-4 ${theme === 'dark' ? 'bg-zinc-950 border-zinc-800' : 'bg-zinc-50 border-zinc-200'} border rounded-2xl font-bold outline-none text-sm transition-colors`} placeholder="Link se tiver mudado..." value={resolveLinkBruto} onChange={e => setResolveLinkBruto(e.target.value)} />
                   <div className="flex justify-center">
@@ -4669,9 +4994,14 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                   const anexos = separarAnexos(m.feedback_admin).anexos;
                   return (
                     <>
-                      <div className="flex items-center gap-2 mt-6 mb-2.5"><span className="text-[15px] font-semibold">Materiais e anexos</span></div>
+                      <div className="flex items-center gap-2 mt-6 mb-2.5">
+                        <span className="text-[15px] font-semibold">Materiais e anexos</span>
+                        <button type="button" onClick={() => abrirLinkMaterial([m])} className={`ml-auto ${btnLine} !py-1.5 !px-3 !text-xs`}>
+                          <Link size={13} /> {m.link_organizado ? 'Editar link' : 'Adicionar link'}
+                        </button>
+                      </div>
                       {pastas.length === 0 && anexos.length === 0 ? (
-                        <p className="text-xs text-zinc-500">Nenhuma pasta nem anexo nesta tarefa ainda.</p>
+                        <p className="text-xs text-zinc-500">Nenhuma pasta nem anexo nesta tarefa ainda. Em "Adicionar link", cole a pasta do material decupado.</p>
                       ) : (
                         <div className="space-y-2">
                           {pastas.map((p, i) => (

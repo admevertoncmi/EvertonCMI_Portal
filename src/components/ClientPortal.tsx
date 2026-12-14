@@ -320,7 +320,7 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
     await atualizarMateriaisPortal(token, [mat.id], patch)
     await registrarLogAcesso(mat.id, `⚠️ Pedido de Ajuste${autoria}`)
     const ondeTxt = !isRoteiro && mat.link_capa && mat.link_drive ? ` (${alvo === 'ambos' ? 'VÍDEO E CAPA' : alvo === 'capa' ? 'CAPA' : 'VÍDEO'})` : ''
-    await notificarEquipePortal(token, `🔔 SOLICITAÇÃO DE AJUSTE${autoria.toUpperCase()}${ondeTxt}\n\n**${cliente.nome}**\n${mat.titulo}\n🔔 INSTRUÇÃO: ${textoBase.toUpperCase()}`)
+    await notificarEquipePortal(token, `🔔 SOLICITAÇÃO DE AJUSTE${autoria.toUpperCase()}${ondeTxt}\n\n**${cliente.nome}**\n${mat.titulo}\n🔔 INSTRUÇÃO: ${textoBase.toUpperCase()}`, 'ajustes')
     toast.success('Pedido de ajuste enviado. A equipe já foi avisada.')
   }
 

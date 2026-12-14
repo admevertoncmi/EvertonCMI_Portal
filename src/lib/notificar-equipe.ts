@@ -29,7 +29,7 @@ export async function avisarEquipe(opts: {
   paraAdmins: boolean
   paraResponsaveis: boolean
   whatsapp: boolean
-  clickup?: { texto: string; incluirAdmins: boolean } | null
+  clickup?: { texto: string; incluirAdmins: boolean; semDecupador?: boolean } | null
 }) {
   const admin = getAdminSupabase()
   const { data: material } = await admin.from('materiais').select('*').eq('id', opts.materialId).maybeSingle()
@@ -79,7 +79,9 @@ export async function avisarEquipe(opts: {
     const ck = opts.clickup
     tarefas.push((async () => {
       const admins = await chatsDosAdmins()
-      const chatsResp = responsaveis.map(r => String(r.telegram_thread_id || '').trim()).filter(Boolean)
+      const chatsResp = responsaveis
+        .filter(r => !(ck.semDecupador && String(r.role).toLowerCase() === 'planner'))
+        .map(r => String(r.telegram_thread_id || '').trim()).filter(Boolean)
       const destinos = [...(ck.incluirAdmins ? admins : []), ...chatsResp.filter(c => !admins.includes(c))]
       if (destinos.length) await enviarClickUpChat(ck.texto.slice(0, 4000), destinos)
     })().catch(e => console.error('Aviso no ClickUp falhou:', e)))

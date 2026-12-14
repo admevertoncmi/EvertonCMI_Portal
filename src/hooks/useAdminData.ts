@@ -3,7 +3,7 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { createClient } from '@/lib/supabase-browser'
 import { toast } from 'sonner'
-import { notificarClickUpChat } from '@/actions/clickup'
+import { notificarClickUpAjustes } from '@/actions/clickup'
 import { FileText, Folder, PenTool, Search, Clock, MessageSquare, CheckCircle2 } from 'lucide-react'
 
 // Adaptação dos types para uso no hook
@@ -37,7 +37,7 @@ export function useAdminData(initialMaterials: Material[], initialClientes: Clie
             const oldMat = prevMateriaisRef.current.find(x => x.id === newMat.id);
             if (oldMat && oldMat.status === 'ajustes' && (newMat.status === 'pendente' || newMat.status === 'roteiro_pendente')) {
               toast.info(`⚠️ ATENÇÃO: O cliente cancelou a solicitação de ajuste do material: "${newMat.titulo}"`, { duration: 6000, style: { background: '#FEF2F2', color: '#991B1B', border: '1px solid #FECACA' } });
-              notificarClickUpChat(`🔔 ALERTA: CANCELAMENTO DE AJUSTE\n\n**${newMat.cliente?.nome}**\n${newMat.titulo}\n🚨 O CLIENTE CANCELOU A SOLICITAÇÃO DE AJUSTE NO PORTAL.`, '2');
+              notificarClickUpAjustes(`🔔 ALERTA: CANCELAMENTO DE AJUSTE\n\n**${newMat.cliente?.nome}**\n${newMat.titulo}\n🚨 O CLIENTE CANCELOU A SOLICITAÇÃO DE AJUSTE NO PORTAL.`);
             }
           });
         }

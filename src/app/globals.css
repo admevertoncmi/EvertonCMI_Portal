@@ -250,3 +250,12 @@
 .calendario-entrega .rdp-day_selected:hover { color: #fff; }
 .calendario-entrega .rdp-day_outside { opacity: 0.4; }
 .calendario-escuro .rdp { --rdp-background-color: rgb(var(--brand) / 0.25); }
+
+/* Quadro (Kanban): cursor e seleção enquanto um cartão é arrastado, e o brilho do cartão que acabou de pousar */
+body.quadro-arrastando, body.quadro-arrastando * { cursor: grabbing !important; user-select: none !important; -webkit-user-select: none !important; }
+.quadro-pousou { animation: quadro-pouso .7s ease-out; }
+@keyframes quadro-pouso {
+  0% { box-shadow: 0 0 0 3px rgb(var(--brand)), 0 8px 20px rgba(12, 16, 32, .18); }
+  100% { box-shadow: 0 0 0 0 rgb(var(--brand) / 0); }
+}
+@media (prefers-reduced-motion: reduce) { .quadro-pousou { animation: none; } }
