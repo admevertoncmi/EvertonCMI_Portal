@@ -28,10 +28,9 @@ export async function carregarPortal(token: string) {
       .eq('cliente_id', cliente.id)
       .order('ordem', { ascending: true, nullsFirst: false })
       .order('created_at', { ascending: false })
-    // A agência arquiva (status "concluido") o que já foi postado/finalizado. Para o cliente isso continua
-    // aparecendo como aprovado; só fica de fora o arquivado que nunca chegou a ter vídeo ou capa
-    // (ex.: tarefa cancelada no meio da produção), que ele não tem por que ver.
-    const visiveis = (materiais || []).filter(m => m.status !== 'concluido' || !!(m.link_drive || m.link_capa))
+    // A agência arquiva (status "concluido") para marcar como finalizado: para o cliente continua tudo
+    // visível, como aprovado (roteiro na aba Roteiros; vídeo/capa na aba de posts)
+    const visiveis = materiais || []
     // Mensagens da equipe que o cliente ainda não leu, por material (tabela pode não existir ainda)
     const naoLidas = await contarNaoLidas({ clienteId: cliente.id }, 'cliente').catch(() => ({}))
     return { cliente, materiais: visiveis, naoLidas: naoLidas as Record<string, number> }

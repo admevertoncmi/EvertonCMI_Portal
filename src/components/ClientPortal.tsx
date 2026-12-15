@@ -152,7 +152,7 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
   }, [cliente, loadPortal])
 
   const roteirosList = useMemo(() => todosMateriais.filter(m => m.status !== 'analise_roteiro'), [todosMateriais])
-  const videosList = useMemo(() => todosMateriais.filter(m => temMidia(m) && ['pendente', 'ajustes', 'aprovado', 'post_aprovado'].includes(String(m.status).toLowerCase())), [todosMateriais])
+  const videosList = useMemo(() => todosMateriais.filter(m => temMidia(m) && ['pendente', 'ajustes', 'aprovado', 'post_aprovado', 'concluido'].includes(String(m.status).toLowerCase())), [todosMateriais])
   const currentList = activeTab === 'videos' ? videosList : roteirosList
   const isRoteiro = activeTab === 'roteiros'
   const selected = useMemo(() => currentList.find(m => m.id === selectedId) || null, [currentList, selectedId])
