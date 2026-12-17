@@ -6,7 +6,7 @@
 // Com a permissão do navegador, também mostra o aviso do sistema quando a aba está em segundo plano.
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { BellRing, MessageSquare, AlertCircle, CheckCircle2, Check } from 'lucide-react'
+import { BellRing, MessageSquare, AlertCircle, CheckCircle2, Check, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { minhasNotificacoes, marcarNotificacoesLidas, type Notificacao } from '@/actions/notificacoes-equipe'
 import { rotuloQuando } from '@/lib/instrucoes'
@@ -112,10 +112,14 @@ export default function SinoNotificacoes({ membroId, somenteLeitura = false, onA
       {aberto && <>
         <button type="button" aria-label="Fechar notificações" className="fixed inset-0 z-[180] cursor-default" onClick={() => setAberto(false)} />
         <div className="fixed left-3 right-3 top-16 md:absolute md:left-auto md:right-0 md:top-[calc(100%+8px)] md:w-[380px] z-[181] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-800 dark:text-zinc-100 shadow-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 flex items-center gap-2">
+          <div className="pl-4 pr-2 py-1 border-b border-zinc-100 dark:border-zinc-800 flex items-center gap-2">
             <span className="text-[13.5px] font-semibold">Notificações</span>
             {somenteLeitura && <span className="text-[11px] text-zinc-500">(do membro)</span>}
             {!somenteLeitura && naoLidas > 0 && <button type="button" onClick={marcarTodas} className="ml-auto inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"><Check size={13} /> Marcar todas como lidas</button>}
+            <button type="button" aria-label="Fechar painel de notificações" onClick={() => setAberto(false)}
+              className="ml-auto inline-flex size-11 shrink-0 items-center justify-center rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-800">
+              <X size={19} />
+            </button>
           </div>
           {!somenteLeitura && permissao === 'default' && (
             <button type="button" onClick={pedirPermissao} className="w-full text-left px-4 py-2.5 text-[12.5px] bg-amber-50 text-amber-800 dark:bg-amber-900/20 dark:text-amber-200 border-b border-amber-100 dark:border-amber-900/40">

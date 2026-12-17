@@ -31,6 +31,7 @@ import { PresencaEquipe } from '@/components/PresencaEquipe'
 import { AgendaSemanal } from '@/components/AgendaSemanal'
 import { prepararFoto, comTipoCerto } from '@/lib/preparar-imagem'
 import { useState, useCallback, useEffect, useMemo, useRef, startTransition, Fragment } from 'react'
+import * as Tooltip from '@radix-ui/react-tooltip'
 import { createPortal } from 'react-dom'
 import useEmblaCarousel from 'embla-carousel-react'
 import dynamic from 'next/dynamic'
@@ -244,12 +245,19 @@ const IconAction = ({ icon: Icon, label, onClick, variant = 'line', disabled, lo
     done: 'bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-900/50 text-green-600 dark:text-green-400',
   }[variant];
   return (
-    <span className="relative group/tip inline-flex shrink-0">
+    <Tooltip.Root>
+      <Tooltip.Trigger asChild>
       <button type="button" aria-label={label} onClick={onClick} disabled={disabled || loading} className={`w-9 h-9 rounded-[10px] inline-flex items-center justify-center transition-all disabled:opacity-50 ${styles}`}>
         {loading ? <Loader2 size={16} className="animate-spin" /> : <Icon size={17} />}
       </button>
-      <span className="pointer-events-none absolute bottom-[calc(100%+8px)] right-0 z-50 whitespace-nowrap rounded-lg bg-brand-ink px-2.5 py-1.5 text-xs font-medium text-white opacity-0 shadow-lg transition-opacity group-hover/tip:opacity-100">{label}</span>
-    </span>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content sideOffset={8} collisionPadding={12}
+          className="z-[9999] max-w-[min(20rem,calc(100vw-24px))] rounded-lg bg-zinc-900 px-3 py-2 text-[13px] leading-5 font-medium text-white shadow-lg">
+          {label}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
   );
 };
 
@@ -1430,7 +1438,13 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
 
   const handleEnviarRoteiroCliente = async (material: Material) => {
     setActionLoading(material.id);
-    const { error } = await supabase.from('materiais').update({ status: 'roteiro_pendente' }).eq('id', material.id);
+    const { data, error } = await supabase.from('materiais').update({ status: 'roteiro_pendente' })
+      .eq('id', material.id).eq('status', 'analise_roteiro').select('id');
+    if (!error && !data?.length) {
+      setActionLoading(null);
+      toast.info('O roteiro já mudou de etapa.');
+      return loadData();
+    }
     if (!error) {
       toast.success("Enviado para aprovação do cliente!");
       if (material?.cliente?.telefone && material?.cliente?.token_magico) {
@@ -1475,11 +1489,20 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   }
 
   const handleEnviarLoteRoteiroCliente = async (itens: Material[]) => {
-    setLoading(true); const ids = itens.map(i => i.id);
-    const { error } = await supabase.from('materiais').update({ status: 'roteiro_pendente' }).in('id', ids);
+    const enviar = itens.filter(i => i.status === 'analise_roteiro');
+    if (!enviar.length) return;
+    setLoading(true);
+    const { data, error } = await supabase.from('materiais').update({ status: 'roteiro_pendente' })
+      .in('id', enviar.map(i => i.id)).eq('status', 'analise_roteiro').select('id');
+    const ids = data?.map(row => row.id) ?? [];
+    if (!error && !ids.length) {
+      setLoading(false);
+      toast.info('Os roteiros já mudaram de etapa.');
+      return loadData();
+    }
     if (!error) {
       toast.success(`${qtd(ids.length, 'roteiro', 'roteiros')} enviados para aprovação do cliente!`);
-      const primeiroItem = itens[0];
+      const primeiroItem = enviar[0];
       if (primeiroItem?.cliente?.telefone && primeiroItem?.cliente?.token_magico) {
         const linkPortal = getSafePortalUrl(window.location.origin, primeiroItem.cliente.token_magico, 'roteiros');
         const textoMensagem = `Olá! Novos roteiros foram disponibilizados para a sua análise e aprovação. 📝\n\nAcesse o seu portal aqui:\n${linkPortal}`;
@@ -2963,8 +2986,9 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   );
 
   return (
+    <Tooltip.Provider delayDuration={250}>
     <div className={`flex h-[100dvh] ${tc.bgApp} font-sans ${tc.textMain} overflow-hidden ${theme}`} suppressHydrationWarning>
-      <Toaster position="top-right" richColors theme={theme} />
+      <Toaster closeButton duration={8000} position="top-right" richColors theme={theme} />
       <PresencaEquipe />
 
       {/* CABEÇALHO MOBILE */}
@@ -3159,6 +3183,12 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               const semLink = c.itens.filter(m => !m.link_bruto).length;
               const decupadores = Array.from(new Set(c.itens.map(m => m.planner_id).filter(Boolean))).map(id => membros.find(mb => mb.id === id)?.nome?.split(' ')[0]).filter(Boolean);
               const chips: React.ReactNode[] = [];
+              if (c.coluna === 'analise') {
+                const pendentes = c.itens.filter(m => m.status === 'roteiro_pendente').length;
+                const internos = c.itens.length - pendentes;
+                if (internos) chips.push(chipCartao(`${internos} em análise interna`, 'bg-pink-50 text-pink-700 dark:bg-pink-900/20 dark:text-pink-400'));
+                if (pendentes) chips.push(chipCartao(`${pendentes} aguardando cliente`, 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400'));
+              }
               if (c.coluna === 'aprovados') chips.push(chipCartao('Aguardando decupagem', 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400'));
               if (c.coluna === 'decupagem') chips.push(semLink ? chipCartao(`${semLink} sem pasta do material`, 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400') : chipCartao(decupadores.length ? `Com ${decupadores.join(', ')}` : 'Com o decupador', 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400'));
               if (c.coluna === 'problemas') {
@@ -3177,7 +3207,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                   </div>
                   <div className="flex items-center gap-1.5 text-[12.5px] text-zinc-500">
                     <Calendar size={13} className="shrink-0" />
-                    <span className="truncate">{fmtCiclo(c.ciclo)} · {qtd(c.itens.length, sing, plur)}</span>
+                    <span className="truncate">{fmtCiclo(c.ciclo)} · {c.coluna === 'aprovados' ? qtd(c.itens.length, 'roteiro aprovado', 'roteiros aprovados') : qtd(c.itens.length, sing, plur)}</span>
                   </div>
                   {(chips.length > 0 || novas > 0) && (
                     <div className="flex flex-wrap gap-1">
@@ -3224,6 +3254,9 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             const decidirSoltar = (alvo: { clienteId: string; ciclo: string; clienteNome: string; itens: Material[] }, coluna: PlanSub, para: string, de: string, novoId: string, umSo: boolean): DecisaoQuadro => {
               const mover = (patch: Partial<Material>): DecisaoQuadro => ({ mover: () => { moverTarefas(alvo.itens, patch, nomeEtapa(para), unidadeDe(coluna)); return novoId; } });
               const onde = umSo ? 'Abra a tarefa' : 'Abra o ciclo';
+              if (de === 'analise' && alvo.itens.some(m => m.status === 'roteiro_pendente')) {
+                return { voltar: true, aviso: 'Há roteiros aguardando aprovação do cliente.' };
+              }
               if (de === 'analise' && para === 'aprovados') return mover({ status: 'roteiro_aprovado' });
               if (de === 'aprovados' && para === 'analise') return mover({ status: 'analise_roteiro' });
               if (de === 'aprovados' && para === 'decupagem') return { voltar: true, depois: () => abrirDelegacaoDecupador(alvo) };
@@ -3254,7 +3287,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               const atrasado = !!prazo && isDateLate(prazo);
               const novas = msgsNaoLidas[m.id] || 0;
               const chip =
-                coluna === 'aprovados' ? chipCartao('Aguardando decupagem', 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400')
+                coluna === 'analise' ? chipCartao(statusOf(m).label, statusOf(m).cls)
+                : coluna === 'aprovados' ? chipCartao('Aguardando decupagem', 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400')
                 : coluna === 'decupagem' ? (m.link_bruto ? chipCartao(m.planner_id ? `Com ${membros.find(mb => mb.id === m.planner_id)?.nome?.split(' ')[0] || 'o decupador'}` : 'Com o decupador', 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400') : chipCartao('Sem pasta do material', 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400'))
                 : coluna === 'problemas' ? chipCartao(m.status === 'faltando_material' ? 'Material faltando' : 'Verificar material', 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400')
                 : coluna === 'decupado' ? chipCartao('Drive pronto', 'bg-purple-50 text-purple-700 dark:bg-purple-900/20 dark:text-purple-400')
@@ -3352,7 +3386,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                               <h3 className="text-[13.5px] font-semibold">{s.label}</h3>
                               <span className="text-xs text-zinc-500">{c.itens.length}</span>
                               <span className="ml-auto flex items-center gap-1.5">
-                                {c.coluna === 'analise' && <IconAction icon={SendHorizontal} variant="soft" label="Enviar lote para o cliente" loading={loading} onClick={() => handleEnviarLoteRoteiroCliente(c.itens)} />}
+                                {c.coluna === 'analise' && c.itens.some(m => m.status === 'analise_roteiro') && <IconAction icon={SendHorizontal} variant="soft" label="Enviar lote para o cliente" loading={loading} onClick={() => handleEnviarLoteRoteiroCliente(c.itens)} />}
                                 {c.coluna === 'aprovados' && <IconAction icon={Users} variant="soft" label="Delegar todos para o decupador" onClick={() => abrirDelegacaoDecupador(c)} />}
                                 <button type="button" onClick={() => verNaLista(c.coluna, c.clienteId)} className="text-[12.5px] font-medium text-brand hover:underline underline-offset-4 px-1">Ver na lista</button>
                               </span>
@@ -3419,7 +3453,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                     {Object.entries(groupedAnaliseRoteiro).map(([clienteId, group]) => clientGroup(`analise-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'roteiro', 'roteiros'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => (
                         <div key={`analise-ciclo-${cicloLabel}`}>
-                          {cicloBar(cicloLabel, <IconAction icon={SendHorizontal} variant="soft" label="Enviar lote para o cliente" loading={loading} onClick={() => handleEnviarLoteRoteiroCliente(data.itens)} />)}
+                          {cicloBar(cicloLabel, data.itens.some((m: Material) => m.status === 'analise_roteiro') && <IconAction icon={SendHorizontal} variant="soft" label="Enviar lote para o cliente" loading={loading} onClick={() => handleEnviarLoteRoteiroCliente(data.itens)} />)}
                           {taskHead()}
                           <Droppable droppableId={`analise___${clienteId}___${cicloLabel}`}>
                             {(provided) => (
@@ -3428,7 +3462,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                                   <Draggable key={m.id} draggableId={m.id} index={idx}>
                                     {(dp, snapshot) => taskRow({
                                       m, drag: { provided: dp, snapshot },
-                                      actions: <IconAction icon={Send} variant="ink" label="Enviar para o cliente" loading={actionLoading === m.id} onClick={() => handleEnviarRoteiroCliente(m)} />,
+                                      actions: m.status === 'analise_roteiro' && <IconAction icon={Send} variant="ink" label="Enviar para o cliente" loading={actionLoading === m.id} onClick={() => handleEnviarRoteiroCliente(m)} />,
                                     })}
                                   </Draggable>
                                 ))}
@@ -5664,6 +5698,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
         </div>
       )}
 
-</div>
+    </div>
+    </Tooltip.Provider>
   )
 }

@@ -209,6 +209,8 @@ export async function contarNaoLidas(filtro: { clienteId?: string; materialIds?:
   let q = getAdminSupabase().from('mensagens_material').select('material_id')
     .eq('autor', leitor === 'cliente' ? 'equipe' : 'cliente')
     .eq(leitor === 'cliente' ? 'lida_pelo_cliente' : 'lida_pela_equipe', false)
+  // Aprovações ficam no histórico e no sino, sem gerar mensagens pendentes.
+  if (leitor === 'equipe') q = q.is('evento', null)
   if (filtro.clienteId) q = q.eq('cliente_id', filtro.clienteId)
   if (filtro.materialIds?.length) q = q.in('material_id', filtro.materialIds)
   const { data } = await q

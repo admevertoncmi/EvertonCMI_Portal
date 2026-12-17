@@ -524,7 +524,7 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
 
   return (
     <div className="min-h-[100dvh] bg-zinc-50 font-sans text-zinc-800">
-      <Toaster position="top-center" richColors />
+      <Toaster closeButton duration={8000} position="top-center" richColors />
 
       {/* Faixa do modo admin */}
       {modoAdmin && (

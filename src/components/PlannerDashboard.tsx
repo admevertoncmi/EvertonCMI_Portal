@@ -278,7 +278,7 @@ export default function DecupadorDashboard() {
       ]}
       ativo={aba} onMenu={(id) => setAba(id as any)} theme={theme} alternarTema={alternar}
       comoAdmin={comoAdmin} onSair={() => supabase.auth.signOut().then(() => router.push('/'))} onAbrirNotificacao={abrirTarefa}>
-      <Toaster position="top-right" richColors theme={theme} />
+      <Toaster closeButton duration={8000} position="top-right" richColors theme={theme} />
 
       {loading ? (
         <div className="flex items-center justify-center py-24 text-zinc-500"><Loader2 className="animate-spin mr-2" size={18} /> Carregando sua fila…</div>

@@ -39,7 +39,7 @@ export default function NovaSenha() {
 
   return (
     <div className="min-h-screen flex items-center justify-center font-sans text-white p-4 relative overflow-hidden bg-[#212013]">
-      <Toaster position="top-right" richColors />
+      <Toaster closeButton duration={8000} position="top-right" richColors />
       
       {/* Fundo com imagem e gradiente */}
       <div className="absolute inset-0 bg-cover bg-center opacity-30 mix-blend-luminosity" style={{ backgroundImage: `url(${imgFundo})` }}></div>
