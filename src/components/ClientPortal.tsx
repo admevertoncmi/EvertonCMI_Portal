@@ -77,6 +77,17 @@ const chip = (st: StatusCliente) => (
 const btnInk = 'inline-flex items-center justify-center gap-1.5 px-2 sm:gap-2 sm:px-4 py-2.5 rounded-[10px] bg-brand-ink text-white text-[13px] font-medium hover:opacity-90 disabled:opacity-50 transition-all sm:whitespace-nowrap'
 const btnLine = 'inline-flex items-center justify-center gap-1.5 px-2 sm:gap-2 sm:px-4 py-2.5 rounded-[10px] border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 text-[13px] font-medium disabled:opacity-50 transition-colors sm:whitespace-nowrap'
 
+async function comPrazo<T>(acao: Promise<T>, segundos: number, erro: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([acao, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(erro)), segundos * 1000)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export default function PortalCliente({ params }: { params: Promise<{ token_magico: string }> }) {
   const { token_magico: token } = use(params)
 
@@ -134,6 +145,7 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
     if (!detalheAberto) return
     const viewport = window.visualViewport
     const ajustar = () => {
+      if (viewport && viewport.scale !== 1) return
       painel.current?.style.setProperty('--altura', (viewport?.height ?? window.innerHeight) + 'px')
       painel.current?.style.setProperty('--topo', (viewport?.offsetTop ?? 0) + 'px')
     }
@@ -301,12 +313,20 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
     const mat = selected
     if (!mat) return false
     try {
-      const anexos = await enviarAnexos(prepararAnexo, envio.fotos, envio.audio)
+      const anexos = await comPrazo(enviarAnexos(prepararAnexo, envio.fotos, envio.audio), 90,
+        'O upload demorou demais. Confira sua conexão e tente novamente. Seus anexos continuam aqui.')
       const ajuste = modoAjuste
-      await enviarMensagemPortal(token, mat.id, { texto: envio.texto, fotos: anexos.fotos, audio: anexos.audio, ajuste, alvo: ajuste ? envio.alvo : null }, { feitoPelaAgencia: modoAdmin })
-      if (ajuste) await registrarAjuste(mat, envio)
+      await comPrazo(enviarMensagemPortal(token, mat.id, { texto: envio.texto, fotos: anexos.fotos, audio: anexos.audio, ajuste, alvo: ajuste ? envio.alvo : null }, { feitoPelaAgencia: modoAdmin }), 30,
+        'Sem confirmação do servidor. Confira a conversa antes de reenviar.')
+      if (ajuste) {
+        try {
+          await registrarAjuste(mat, envio)
+        } catch {
+          toast.error('Mensagem enviada, mas o status do ajuste não foi confirmado. Confira a conversa antes de repetir.')
+        }
+      }
       else toast.success('Mensagem enviada para a equipe.')
-      await carregarConversa(mat.id, true)
+      void carregarConversa(mat.id, true)
       return true
     } catch (e: any) {
       toast.error(e?.message || 'Não foi possível enviar. Tente de novo.')
@@ -332,13 +352,13 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
     const now = new Date().toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })
     const textoFinal = `[DATE:${now}] ${textoBase.replace(/\n\n/g, '\n \n')}${mat.feedback ? `\n\n${mat.feedback}` : ''}`
     const patch = { status: 'ajustes', feedback: textoFinal, video_entregue: flagVideo, design_entregue: flagDesign }
+    await comPrazo(atualizarMateriaisPortal(token, [mat.id], patch), 30, 'Status não confirmado')
     setTodosMateriais(prev => prev.map(m => m.id === mat.id ? { ...m, ...patch } : m))
     setModoAjuste(false)
-    await atualizarMateriaisPortal(token, [mat.id], patch)
-    await registrarLogAcesso(mat.id, `⚠️ Pedido de Ajuste${autoria}`)
+    void registrarLogAcesso(mat.id, `⚠️ Pedido de Ajuste${autoria}`).catch(console.error)
     const ondeTxt = !isRoteiro && mat.link_capa && mat.link_drive ? ` (${alvo === 'ambos' ? 'VÍDEO E CAPA' : alvo === 'capa' ? 'CAPA' : 'VÍDEO'})` : ''
-    await notificarEquipePortal(token, `🔔 SOLICITAÇÃO DE AJUSTE${autoria.toUpperCase()}${ondeTxt}\n\n**${cliente.nome}**\n${mat.titulo}\n🔔 INSTRUÇÃO: ${textoBase.toUpperCase()}`, 'ajustes')
-    toast.success('Pedido de ajuste enviado. A equipe já foi avisada.')
+    void notificarEquipePortal(token, `🔔 SOLICITAÇÃO DE AJUSTE${autoria.toUpperCase()}${ondeTxt}\n\n**${cliente.nome}**\n${mat.titulo}\n🔔 INSTRUÇÃO: ${textoBase.toUpperCase()}`, 'ajustes').catch(console.error)
+    toast.success('Pedido de ajuste enviado.')
   }
 
   const cancelarAjuste = async (mat: any) => {

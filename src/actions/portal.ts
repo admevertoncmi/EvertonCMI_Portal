@@ -1,5 +1,6 @@
 'use server'
 
+import { after } from 'next/server'
 import { getAdminSupabase } from '@/lib/supabase'
 import { requireClientePorToken } from '@/lib/auth-guard'
 import { enviarClickUpChat, chatsDeAjustes } from '@/lib/clickup-chat'
@@ -79,34 +80,36 @@ export async function enviarMensagemPortal(token: string, materialId: string, ms
     feitoPelaAgencia: !!opts?.feitoPelaAgencia,
   }, msg)
 
-  // Avisa a equipe (sino na plataforma + WhatsApp + ClickUp) — ver src/lib/notificar-equipe.ts
-  // - mensagem/foto/áudio e pedido de ajuste: admins e responsáveis pela tarefa
-  //   (no ClickUp, o pedido de ajuste já tem o aviso próprio dos admins, então ali vai só para os responsáveis);
-  // - aprovação: só o sino dos admins (o aviso no ClickUp já é enviado pela tela do portal).
-  try {
-    const quem = opts?.feitoPelaAgencia ? `${cliente.nome} (pela agência)` : cliente.nome
-    if (msg.evento === 'aprovado') {
-      await avisarEquipe({
-        materialId, tipo: 'aprovado', titulo: `${quem} aprovou um conteúdo`, texto: material.titulo,
-        paraAdmins: true, paraResponsaveis: false, whatsapp: false, clickup: null,
-      })
-    } else if (!msg.evento && opts?.avisarEquipe !== false) {
-      const oQue = msg.audio ? 'um áudio' : msg.fotos?.length ? (msg.fotos.length > 1 ? `${msg.fotos.length} fotos` : 'uma foto') : 'uma mensagem'
-      const titulo = msg.ajuste ? `${quem} pediu ajuste${msg.audio ? ' (áudio)' : ''}` : `${quem} mandou ${oQue}`
-      const trecho = msg.texto ? `\n“${msg.texto.slice(0, 280)}${msg.texto.length > 280 ? '…' : ''}”` : ''
-      const anexos = [msg.fotos?.length ? `📷 ${msg.fotos.length} foto(s)` : '', msg.audio ? '🎙️ áudio' : ''].filter(Boolean).join(' + ')
-      const ck = `${msg.ajuste ? '🔔 PEDIDO DE AJUSTE NO PORTAL' : '💬 MENSAGEM DO CLIENTE NO PORTAL'}${opts?.feitoPelaAgencia ? ' (FEITO PELA AGÊNCIA)' : ''}\n\n**${cliente.nome}**\n${material.titulo}\n\n${msg.texto || ''}${anexos ? `\n📎 ${anexos} (abra a conversa da tarefa para ver/ouvir)` : ''}`
-      await avisarEquipe({
-        materialId, tipo: msg.ajuste ? 'ajuste' : 'mensagem', titulo, texto: `${material.titulo}${trecho}`,
-        paraAdmins: true, paraResponsaveis: true, whatsapp: true,
-        // pedido de ajuste: o aviso dos gestores vai para a Central de Ajustes (tela do portal) e o decupador não
-        // recebe, porque ajuste é trabalho de edição/design (sem isso ele caía no canal de Decupagem)
-        clickup: { texto: ck, incluirAdmins: !msg.ajuste, semDecupador: !!msg.ajuste },
-      })
+  after(async () => {
+    // Avisa a equipe (sino na plataforma + WhatsApp + ClickUp) — ver src/lib/notificar-equipe.ts
+    // - mensagem/foto/áudio e pedido de ajuste: admins e responsáveis pela tarefa
+    //   (no ClickUp, o pedido de ajuste já tem o aviso próprio dos admins, então ali vai só para os responsáveis);
+    // - aprovação: só o sino dos admins (o aviso no ClickUp já é enviado pela tela do portal).
+    try {
+      const quem = opts?.feitoPelaAgencia ? `${cliente.nome} (pela agência)` : cliente.nome
+      if (msg.evento === 'aprovado') {
+        await avisarEquipe({
+          materialId, tipo: 'aprovado', titulo: `${quem} aprovou um conteúdo`, texto: material.titulo,
+          paraAdmins: true, paraResponsaveis: false, whatsapp: false, clickup: null,
+        })
+      } else if (!msg.evento && opts?.avisarEquipe !== false) {
+        const oQue = msg.audio ? 'um áudio' : msg.fotos?.length ? (msg.fotos.length > 1 ? `${msg.fotos.length} fotos` : 'uma foto') : 'uma mensagem'
+        const titulo = msg.ajuste ? `${quem} pediu ajuste${msg.audio ? ' (áudio)' : ''}` : `${quem} mandou ${oQue}`
+        const trecho = msg.texto ? `\n“${msg.texto.slice(0, 280)}${msg.texto.length > 280 ? '…' : ''}”` : ''
+        const anexos = [msg.fotos?.length ? `📷 ${msg.fotos.length} foto(s)` : '', msg.audio ? '🎙️ áudio' : ''].filter(Boolean).join(' + ')
+        const ck = `${msg.ajuste ? '🔔 PEDIDO DE AJUSTE NO PORTAL' : '💬 MENSAGEM DO CLIENTE NO PORTAL'}${opts?.feitoPelaAgencia ? ' (FEITO PELA AGÊNCIA)' : ''}\n\n**${cliente.nome}**\n${material.titulo}\n\n${msg.texto || ''}${anexos ? `\n📎 ${anexos} (abra a conversa da tarefa para ver/ouvir)` : ''}`
+        await avisarEquipe({
+          materialId, tipo: msg.ajuste ? 'ajuste' : 'mensagem', titulo, texto: `${material.titulo}${trecho}`,
+          paraAdmins: true, paraResponsaveis: true, whatsapp: true,
+          // pedido de ajuste: o aviso dos gestores vai para a Central de Ajustes (tela do portal) e o decupador não
+          // recebe, porque ajuste é trabalho de edição/design (sem isso ele caía no canal de Decupagem)
+          clickup: { texto: ck, incluirAdmins: !msg.ajuste, semDecupador: !!msg.ajuste },
+        })
+      }
+    } catch (e) {
+      console.error('Aviso da mensagem do portal falhou:', e)
     }
-  } catch (e) {
-    console.error('Aviso da mensagem do portal falhou:', e)
-  }
+  })
   return id
 }
 
@@ -137,5 +140,12 @@ export async function registrarLogPortal(token: string, materialId: string, even
 
 export async function notificarEquipePortal(token: string, mensagem: string, canal: 'geral' | 'ajustes' = 'geral') {
   await requireClientePorToken(token)
-  return enviarClickUpChat(String(mensagem).slice(0, 4000), canal === 'ajustes' ? await chatsDeAjustes() : undefined)
+  const texto = String(mensagem).slice(0, 4000)
+  if (canal === 'ajustes') {
+    after(async () => {
+      await enviarClickUpChat(texto, await chatsDeAjustes())
+    })
+    return
+  }
+  return enviarClickUpChat(texto)
 }

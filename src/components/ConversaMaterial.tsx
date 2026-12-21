@@ -247,6 +247,7 @@ export default function ConversaMaterial({
         alert('A gravação foi interrompida. Tente novamente no Safari ou Chrome.')
       }
       mr.onstop = () => {
+        if (rec.current !== r) return
         clearInterval(r.t)
         rec.current = null
         setGravando(null)
@@ -277,7 +278,15 @@ export default function ConversaMaterial({
     r.descartar = descartar
     clearInterval(r.t)
     setPreparando(true)
-    if (r.mr.state !== "inactive") r.mr.stop()
+    // Alguns navegadores suspendem o gravador ao colocar o app em segundo plano.
+    r.t = setTimeout(() => {
+      if (rec.current !== r) return
+      rec.current = null
+      r.stream.getTracks().forEach(track => track.stop())
+      setPreparando(false)
+      if (!descartar) alert('O navegador não finalizou o áudio. Grave novamente com a tela aberta.')
+    }, 15000)
+    if (r.mr.state !== 'inactive') r.mr.stop()
     setGravando(null)
   }
 
