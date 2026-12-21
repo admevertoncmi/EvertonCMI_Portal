@@ -74,8 +74,8 @@ const chip = (st: StatusCliente) => (
   </span>
 )
 
-const btnInk = 'inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[10px] bg-brand-ink text-white text-[13px] font-medium hover:opacity-90 disabled:opacity-50 transition-all whitespace-nowrap'
-const btnLine = 'inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[10px] border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 text-[13px] font-medium disabled:opacity-50 transition-colors whitespace-nowrap'
+const btnInk = 'inline-flex items-center justify-center gap-1.5 px-2 sm:gap-2 sm:px-4 py-2.5 rounded-[10px] bg-brand-ink text-white text-[13px] font-medium hover:opacity-90 disabled:opacity-50 transition-all sm:whitespace-nowrap'
+const btnLine = 'inline-flex items-center justify-center gap-1.5 px-2 sm:gap-2 sm:px-4 py-2.5 rounded-[10px] border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 text-[13px] font-medium disabled:opacity-50 transition-colors sm:whitespace-nowrap'
 
 export default function PortalCliente({ params }: { params: Promise<{ token_magico: string }> }) {
   const { token_magico: token } = use(params)
@@ -128,6 +128,23 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
   }, [])
   const autoria = modoAdmin ? ' (feito pela agência)' : ''
   const isDesktop = () => typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches
+
+  const painel = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!detalheAberto) return
+    const viewport = window.visualViewport
+    const ajustar = () => {
+      painel.current?.style.setProperty('--altura', (viewport?.height ?? window.innerHeight) + 'px')
+      painel.current?.style.setProperty('--topo', (viewport?.offsetTop ?? 0) + 'px')
+    }
+    ajustar()
+    viewport?.addEventListener('resize', ajustar)
+    viewport?.addEventListener('scroll', ajustar)
+    return () => {
+      viewport?.removeEventListener('resize', ajustar)
+      viewport?.removeEventListener('scroll', ajustar)
+    }
+  }, [detalheAberto])
 
   // ---------- dados ----------
   const loadPortal = useCallback(async () => {
@@ -415,7 +432,7 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
           ? <span className={`w-[30px] h-[30px] rounded-lg inline-flex items-center justify-center shrink-0 ${muted ? 'bg-zinc-100 text-zinc-400' : 'bg-brand-soft text-brand'}`}><FileText size={15} /></span>
           : <span className={`w-[30px] h-[50px] rounded-[7px] inline-flex items-center justify-center shrink-0 text-white bg-gradient-to-br from-[#F0C9AE] to-brand ${muted ? 'grayscale-[.6] opacity-70' : ''}`}><Play size={12} fill="currentColor" /></span>}
         <span className="flex-1 min-w-0">
-          <span className="block text-[13.5px] font-medium truncate text-zinc-800">{m.titulo}</span>
+          <span className="block text-[13.5px] font-medium break-words lg:truncate text-zinc-800">{m.titulo}</span>
           <span className="flex items-center gap-1.5 mt-1 flex-wrap">
             {chip(st)}
             {(naoLidas[m.id] || 0) > 0 && <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-brand"><span className="w-1.5 h-1.5 rounded-full bg-brand" />Nova mensagem</span>}
@@ -539,9 +556,9 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
 
       {/* Topo white-label */}
       <header className="bg-white border-b border-zinc-200">
-        <div className="max-w-[1440px] mx-auto h-16 px-4 md:px-6 flex items-center gap-3">
+        <div className="max-w-[1440px] mx-auto min-h-16 py-2 pt-[calc(8px+env(safe-area-inset-top))] px-3 md:px-6 flex items-center gap-3">
           {cliente.logo_url
-            ? <img src={cliente.logo_url} alt={`Logo ${cliente.nome}`} className="h-9 max-w-[140px] object-contain" />
+            ? <img src={cliente.logo_url} alt={`Logo ${cliente.nome}`} className="h-9 max-w-[24vw] sm:max-w-[140px] object-contain" />
             : <span className="w-9 h-9 rounded-[10px] text-white text-sm font-semibold inline-flex items-center justify-center shrink-0" style={{ background: corMarca }}>{(cliente.nome || '?').trim()[0]?.toUpperCase()}</span>}
           <div className="min-w-0">
             <div className="text-xs text-zinc-500">Portal de conteúdo</div>
@@ -577,7 +594,7 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
         <div className="flex flex-wrap items-center gap-3 mb-4">
           <nav className="inline-flex gap-0.5 p-1 bg-zinc-100 rounded-xl" aria-label="Tipo de conteúdo">
             {([['videos', 'Posts', PlayCircle], ['roteiros', 'Roteiros', FileText]] as const).map(([k, l, Ic]) => (
-              <button key={k} type="button" onClick={() => trocarAba(k)} className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-[9px] text-[13.5px] font-medium transition-colors ${activeTab === k ? 'bg-white text-brand shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>
+              <button key={k} type="button" onClick={() => trocarAba(k)} className={`inline-flex items-center gap-1.5 px-2 sm:px-3.5 min-h-10 py-1.5 rounded-[9px] text-[13.5px] font-medium transition-colors ${activeTab === k ? 'bg-white text-brand shadow-sm' : 'text-zinc-500 hover:text-zinc-800'}`}>
                 <Ic size={15} />{l}
                 {pendAba(k) > 0 && <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-brand text-white text-[11px] font-semibold inline-flex items-center justify-center">{pendAba(k)}</span>}
               </button>
@@ -628,13 +645,13 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
 
             {/* COLUNAS 2 e 3: conteúdo + conversa (no celular abrem por cima da lista) */}
             {selected && (
-              <div className={`${detalheAberto ? 'flex' : 'hidden'} fixed inset-0 z-[70] bg-zinc-50 flex-col overflow-y-auto lg:static lg:z-auto lg:flex lg:bg-transparent lg:overflow-visible lg:gap-4 lg:min-w-0 xl:contents`}>
-                <section className="bg-white lg:border lg:border-zinc-200 lg:rounded-2xl flex flex-col xl:min-h-0 xl:overflow-hidden" aria-label="Conteúdo aberto">
-                  <div className={`sticky top-0 lg:static z-10 bg-white px-4 lg:px-5 py-3 lg:py-4 border-b border-zinc-200 flex flex-wrap lg:flex-nowrap items-start gap-3`}>
-                    <button type="button" onClick={() => setDetalheAberto(false)} aria-label="Voltar para a lista" className="lg:hidden w-10 h-10 rounded-[10px] border border-zinc-200 inline-flex items-center justify-center text-zinc-500 shrink-0"><ChevronLeft size={18} /></button>
+              <div ref={painel} className={`${detalheAberto ? 'flex' : 'hidden'} fixed inset-x-0 top-[var(--topo,0px)] h-[var(--altura,100dvh)] lg:h-auto overscroll-contain pt-[env(safe-area-inset-top)] lg:pt-0 z-[70] bg-zinc-50 flex-col overflow-y-auto lg:static lg:z-auto lg:flex lg:bg-transparent lg:overflow-visible lg:gap-4 lg:min-w-0 xl:contents`}>
+                <section className="bg-white shrink-0 min-w-0 [overflow-wrap:anywhere] lg:border lg:border-zinc-200 lg:rounded-2xl flex flex-col xl:min-h-0 xl:overflow-hidden" aria-label="Conteúdo aberto">
+                  <div className={`${modoAjuste ? "static" : "sticky top-0"} lg:static z-10 bg-white px-4 lg:px-5 py-3 lg:py-4 border-b border-zinc-200 flex flex-wrap lg:flex-nowrap items-start gap-3`}>
+                    <button type="button" onClick={() => { setDetalheAberto(false); setModoAjuste(false) }} aria-label="Voltar para a lista" className="lg:hidden w-10 h-10 rounded-[10px] border border-zinc-200 inline-flex items-center justify-center text-zinc-500 shrink-0"><ChevronLeft size={18} /></button>
                     <div className="flex-1 min-w-0">
                       <div className="text-xs text-zinc-500">{`Ciclo ${selected.ciclo || 1}`} · {isRoteiro ? 'Roteiro' : selected.link_drive && selected.link_capa ? 'Vídeo e capa' : selected.link_drive ? 'Vídeo' : 'Capa'}</div>
-                      <h2 className="text-[17px] lg:text-[19px] font-medium tracking-tight leading-snug my-0.5 break-words">{selected.titulo}</h2>
+                      <h2 className="text-[17px] lg:text-[19px] font-medium tracking-tight leading-snug my-0.5 break-words line-clamp-2 lg:line-clamp-none">{selected.titulo}</h2>
                       {stSel && chip(stSel)}
                     </div>
                     {stSel === 'wait' && (
@@ -642,10 +659,10 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
                         <button type="button" onClick={() => {
                           const ligar = !modoAjuste
                           setModoAjuste(ligar)
-                          // Pedir ajuste = abrir a conversa: no celular rola até ela e foca o campo de mensagem
+                          // Pedir ajuste = abrir a conversa: no celular mantém o teclado fechado para facilitar a gravação
                           if (ligar) {
                             setFocarConversa(n => n + 1)
-                            if (!isDesktop()) setTimeout(() => convRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
+                            if (!isDesktop()) setTimeout(() => convRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }), 60)
                           }
                         }} className={`${btnLine} flex-1 lg:flex-none min-h-[44px] lg:min-h-0 ${modoAjuste ? '!border-orange-300 !bg-orange-50 !text-orange-700' : ''}`}><MessageSquare size={15} /> Pedir ajuste</button>
                         <button type="button" disabled={actionLoading} onClick={() => setConfirmar({ tipo: 'um', itens: [selected] })} className={`${btnInk} flex-1 lg:flex-none lg:min-w-[120px] min-h-[44px] lg:min-h-0`}>{actionLoading ? <Loader2 size={15} className="animate-spin" /> : <Check size={15} strokeWidth={2.6} />} Aprovar</button>
@@ -661,13 +678,13 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
                   </div>
                 </section>
 
-                {mostrarConversa && <section ref={convRef} className="scroll-mt-[150px] lg:scroll-mt-0 bg-white border-t lg:border border-zinc-200 lg:rounded-2xl flex flex-col flex-1 lg:flex-none lg:h-[560px] xl:h-auto xl:min-h-0 lg:overflow-hidden" aria-label="Conversa">
+                {mostrarConversa && <section ref={convRef} className="min-w-0 [overflow-wrap:anywhere] bg-white border-t lg:border border-zinc-200 lg:rounded-2xl flex flex-col grow shrink-0 lg:flex-none lg:h-[560px] xl:h-auto xl:min-h-0 lg:overflow-hidden" aria-label="Conversa">
                   <div className="px-4 py-3.5 border-b border-zinc-200 flex items-center gap-2 shrink-0">
                     <h3 className="text-[15px] font-semibold m-0">{tituloConversa}</h3>
                     <span className="text-xs text-zinc-500 bg-zinc-100 px-2 py-0.5 rounded-md">sobre este {isRoteiro ? 'roteiro' : 'post'}</span>
                   </div>
                   <ConversaMaterial
-                    className="flex-1 min-h-[260px] lg:min-h-0"
+                    key={`${selected.id}-${detalheAberto}`} className="flex-auto min-h-[260px] lg:flex-1 lg:min-h-0"
                     mensagensClassName="overflow-visible lg:overflow-y-auto"
                     composerClassName="sticky bottom-0 z-10 pb-[calc(12px+env(safe-area-inset-bottom))] shadow-[0_-6px_20px_rgba(0,0,0,0.05)] lg:static lg:pb-3 lg:shadow-none"
                     focarSinal={focarConversa}
@@ -703,8 +720,8 @@ export default function PortalCliente({ params }: { params: Promise<{ token_magi
             </div>
           </div>
           <div className="flex items-center gap-3 pt-4 pb-[env(safe-area-inset-bottom)]">
-            <a href={previewUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-2 px-4 py-2.5 rounded-[10px] bg-white/15 text-white text-[13px] font-medium hover:bg-white/25"><ExternalLink size={15} /> Abrir original</a>
-            <button type="button" onClick={() => setPreviewUrl(null)} className="inline-flex items-center gap-2 px-4 py-2.5 rounded-[10px] bg-white text-zinc-900 text-[13px] font-medium"><X size={15} /> Fechar</button>
+            <a href={previewUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1.5 px-2 sm:gap-2 sm:px-4 py-2.5 rounded-[10px] bg-white/15 text-white text-[13px] font-medium hover:bg-white/25"><ExternalLink size={15} /> Abrir original</a>
+            <button type="button" onClick={() => setPreviewUrl(null)} className="inline-flex items-center gap-1.5 px-2 sm:gap-2 sm:px-4 py-2.5 rounded-[10px] bg-white text-zinc-900 text-[13px] font-medium"><X size={15} /> Fechar</button>
           </div>
         </div>
       )}

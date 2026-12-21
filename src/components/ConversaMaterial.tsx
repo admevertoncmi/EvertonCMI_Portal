@@ -103,7 +103,7 @@ function AudioPill({ url, dur, dark }: { url: string; dur: number; dark?: boolea
   }
   const tocando = estado === 'tocando'
   return (
-    <span className="inline-flex flex-col gap-1">
+    <span className="inline-flex min-w-0 flex-col gap-1">
       <span className="inline-flex items-center gap-2.5">
         {/* sem src no JSX de propósito: o React não pode trocar o arquivo no meio (ver comentário acima) */}
         <audio ref={ref} preload="none"
@@ -117,7 +117,7 @@ function AudioPill({ url, dur, dark }: { url: string; dur: number; dark?: boolea
           className="w-8 h-8 rounded-full bg-brand text-white inline-flex items-center justify-center shrink-0 disabled:opacity-70">
           {estado === 'carregando' ? <Loader2 size={14} className="animate-spin" /> : tocando ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" className="ml-0.5" />}
         </button>
-        <span className="flex items-center gap-[2px] h-6" aria-hidden="true">
+        <span className="flex min-w-0 items-center gap-[2px] h-6" aria-hidden="true">
           {WAVE.map((h, i) => {
             const ativo = total > 0 && (i / WAVE.length) <= (pos / total)
             return <i key={i} style={{ height: h }} className={`block w-[3px] rounded-full ${ativo ? 'bg-brand' : dark ? 'bg-zinc-600' : 'bg-zinc-300'}`} />
@@ -209,8 +209,8 @@ export default function ConversaMaterial({
   const fimRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => { setAlvo(alvoInicial) }, [alvoInicial])
-  useEffect(() => { if (modoAjuste) txtRef.current?.focus() }, [modoAjuste])
-  useEffect(() => { if (focarSinal) txtRef.current?.focus() }, [focarSinal])
+  useEffect(() => { if (modoAjuste && window.matchMedia("(pointer: fine)").matches) txtRef.current?.focus() }, [modoAjuste])
+  useEffect(() => { if (focarSinal && window.matchMedia("(pointer: fine)").matches) txtRef.current?.focus() }, [focarSinal])
   // Rola só a lista de mensagens (sem mexer na página inteira)
   useEffect(() => {
     const lista = fimRef.current?.parentElement
@@ -218,7 +218,7 @@ export default function ConversaMaterial({
   }, [mensagens.length])
   // Libera microfone e URLs temporárias ao sair
   useEffect(() => () => {
-    if (rec.current) { clearInterval(rec.current.t); rec.current.stream.getTracks().forEach(t => t.stop()) }
+    if (rec.current) { rec.current.descartar = true; clearInterval(rec.current.t); rec.current.stream.getTracks().forEach(t => t.stop()) }
   }, [])
 
   const limpar = () => {
@@ -228,26 +228,47 @@ export default function ConversaMaterial({
     if (txtRef.current) txtRef.current.style.height = 'auto'
   }
 
+  const [preparando, setPreparando] = useState(false)
   const gravar = async () => {
+    if (preparando || rec.current) return
+    const campo = txtRef.current
+    setPreparando(true)
+    let captura: MediaStream | undefined
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = captura = await navigator.mediaDevices.getUserMedia({ audio: true })
+      if (!campo?.isConnected) { stream.getTracks().forEach(t => t.stop()); return }
       const mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'].find(m => typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported?.(m))
       const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
       const r = { mr, stream, chunks: [] as Blob[], t: null as any, segs: 0, descartar: false }
       mr.ondataavailable = (e) => { if (e.data.size) r.chunks.push(e.data) }
+      mr.onerror = () => {
+        if (r.descartar) return
+        r.descartar = true
+        alert('A gravação foi interrompida. Tente novamente no Safari ou Chrome.')
+      }
       mr.onstop = () => {
+        clearInterval(r.t)
+        rec.current = null
+        setGravando(null)
+        setPreparando(false)
+        if (!r.descartar && !r.chunks.length) alert('A gravação ficou vazia. Grave novamente.')
         stream.getTracks().forEach(t => t.stop())
         if (!r.descartar && r.chunks.length) {
-          const blob = new Blob(r.chunks, { type: mr.mimeType || 'audio/webm' })
+          const blob = new Blob(r.chunks, { type: r.chunks[0].type || mr.mimeType || mime || 'audio/webm' })
           setAudio({ blob, dur: Math.max(1, r.segs), url: URL.createObjectURL(blob) })
         }
       }
+      mr.start()
       r.t = setInterval(() => { r.segs++; setGravando({ segs: r.segs }) }, 1000)
       rec.current = r
-      mr.start()
       setGravando({ segs: 0 })
-    } catch {
-      alert('Não conseguimos acessar o microfone. Verifique a permissão do navegador.')
+    } catch (e) {
+      captura?.getTracks().forEach(t => t.stop())
+      alert(e instanceof Error && e.name === 'NotAllowedError'
+        ? 'Permita o acesso ao microfone nas configurações do navegador e tente novamente.'
+        : 'Não foi possível iniciar o gravador. Abra o link no Safari ou Chrome e confira o microfone.')
+    } finally {
+      setPreparando(false)
     }
   }
   const pararGravacao = (descartar: boolean) => {
@@ -255,13 +276,13 @@ export default function ConversaMaterial({
     if (!r) return
     r.descartar = descartar
     clearInterval(r.t)
-    r.mr.stop()
-    rec.current = null
+    setPreparando(true)
+    if (r.mr.state !== "inactive") r.mr.stop()
     setGravando(null)
   }
 
   const enviar = async () => {
-    if (enviando || enviandoExterno || gravando) return
+    if (enviando || enviandoExterno || preparando || rec.current || gravando) return
     if (!texto.trim() && !fotos.length && !audio) { txtRef.current?.focus(); return }
     setEnviando(true)
     try {
@@ -284,7 +305,7 @@ export default function ConversaMaterial({
     return diff === 0 ? 'Hoje' : diff === 1 ? 'Ontem' : d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit', year: d.getFullYear() !== hoje.getFullYear() ? 'numeric' : undefined })
   }
 
-  const ocupado = enviando || enviandoExterno
+  const ocupado = preparando || enviando || enviandoExterno
   const linha = dark ? 'border-zinc-800' : 'border-zinc-200'
   const meu = (m: MensagemConversa) => ehMeu ? ehMeu(m) : m.autor === perspectiva
   const quem = (m: MensagemConversa) => {
@@ -361,7 +382,7 @@ export default function ConversaMaterial({
           </div>
         )}
         {mostrarSobre && (
-          <div className="flex items-center gap-1.5 mb-2 text-[12.5px] text-zinc-500">
+          <div className="flex flex-wrap items-center gap-1.5 mb-2 text-[12.5px] text-zinc-500">
             Sobre:
             {(['video', 'capa', 'ambos'] as Alvo[]).map(k => (
               <button key={k} type="button" onClick={() => setAlvo(k)} className={`px-2.5 py-0.5 rounded-lg border text-[12.5px] font-medium transition-colors ${alvo === k ? 'border-brand bg-[#FFFBF8] text-brand dark:bg-brand/15' : `${linha} ${dark ? 'bg-zinc-900 text-zinc-400' : 'bg-white text-zinc-600'}`}`}>{ALVO_LABEL[k]}</button>
@@ -377,7 +398,7 @@ export default function ConversaMaterial({
               </span>
             ))}
             {audio && (
-              <span className={`inline-flex items-center gap-2 border ${linha} rounded-xl pl-1.5 pr-1 py-1`}>
+              <span className={`inline-flex max-w-full items-center gap-2 border ${linha} rounded-xl pl-1.5 pr-1 py-1`}>
                 <AudioPill url={audio.url} dur={audio.dur} dark={dark} />
                 <button type="button" aria-label="Apagar áudio" onClick={() => { URL.revokeObjectURL(audio.url); setAudio(null) }} className="p-1.5 rounded-md text-zinc-400 hover:text-red-500"><Trash2 size={14} /></button>
               </span>
@@ -395,7 +416,7 @@ export default function ConversaMaterial({
               </span>
               <button type="button" onClick={() => pararGravacao(false)} aria-label="Terminar gravação" className="w-10 h-10 rounded-[10px] bg-brand-ink text-white inline-flex items-center justify-center shrink-0"><Check size={17} strokeWidth={2.6} /></button>
             </div>
-            <p className="text-center text-xs text-zinc-500 mt-1.5">Gravando áudio…</p>
+            <p className="text-center text-xs text-zinc-500 mt-1.5">Toque em ✓ para revisar o áudio antes de enviar.</p>
           </>
         ) : (
           <div className={`flex items-end gap-1 rounded-xl border ${linha} ${dark ? 'bg-zinc-950 focus-within:border-brand' : 'bg-zinc-50 focus-within:border-brand focus-within:bg-white'} pl-3 pr-1.5 py-1.5 transition-colors`}>
@@ -403,12 +424,12 @@ export default function ConversaMaterial({
               onChange={(e) => { setTexto(e.target.value); e.target.style.height = 'auto'; e.target.style.height = Math.min(e.target.scrollHeight, 120) + 'px' }}
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && window.matchMedia('(pointer: fine)').matches) { e.preventDefault(); enviar() } }}
               placeholder={placeholder || (modoAjuste ? 'O que você quer mudar?' : 'Escreva uma mensagem…')}
-              className="flex-1 bg-transparent outline-none resize-none text-sm py-2 max-h-[120px] min-w-0" />
+              className="flex-1 bg-transparent outline-none resize-none text-base lg:text-sm py-2 max-h-[120px] min-w-0" />
             <input ref={fileRef} type="file" accept="image/*" multiple hidden onChange={(e) => { const fs = Array.from(e.target.files || []); setFotos(prev => [...prev, ...fs.map(file => ({ file, url: URL.createObjectURL(file) }))].slice(0, 10)); e.target.value = '' }} />
-            <button type="button" onClick={() => fileRef.current?.click()} disabled={ocupado} aria-label="Adicionar fotos" title="Adicionar fotos" className="w-9 h-9 rounded-lg text-zinc-500 hover:text-brand hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center shrink-0"><ImageIcon size={18} /></button>
-            {!audio && <button type="button" onClick={gravar} disabled={ocupado} aria-label="Gravar áudio" title="Gravar áudio" className="w-9 h-9 rounded-lg text-zinc-500 hover:text-brand hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center shrink-0"><Mic size={18} /></button>}
-            <button type="button" onClick={enviar} disabled={ocupado} aria-label="Enviar" className="w-9 h-9 rounded-[10px] bg-brand-ink text-white inline-flex items-center justify-center shrink-0 disabled:opacity-50">
-              {ocupado ? <Loader2 size={16} className="animate-spin" /> : <SendHorizontal size={16} />}
+            <button type="button" onClick={() => fileRef.current?.click()} disabled={ocupado} aria-label="Adicionar fotos" title="Adicionar fotos" className="w-11 h-11 lg:w-9 lg:h-9 rounded-lg text-zinc-500 hover:text-brand hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center shrink-0"><ImageIcon size={18} /></button>
+            {!audio && <button type="button" onClick={gravar} disabled={ocupado} aria-label="Gravar áudio" title="Gravar áudio" className="w-11 h-11 lg:w-9 lg:h-9 rounded-lg text-zinc-500 hover:text-brand hover:bg-zinc-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center shrink-0"><Mic size={18} /></button>}
+            <button type="button" onClick={enviar} disabled={ocupado} aria-label="Enviar" className="min-w-11 px-2 gap-1 h-11 lg:h-9 rounded-[10px] bg-brand-ink text-white inline-flex items-center justify-center shrink-0 disabled:opacity-50">
+              {ocupado ? <Loader2 size={16} className="animate-spin" /> : <><SendHorizontal size={16} />{audio && <span className="text-sm">Enviar</span>}</>}
             </button>
           </div>
         )}
