@@ -433,7 +433,7 @@ export function QuadroKanban<T extends CartaoBase>({ colunas, cartoes, renderCar
     <div
       ref={raizRef}
       onPointerDown={aoApertar}
-      className="flex gap-3 overflow-x-auto snap-x snap-mandatory no-scrollbar pb-2 -mx-4 px-4 scroll-px-4 md:mx-0 md:px-0 md:scroll-px-0 xl:grid xl:grid-cols-5 xl:overflow-visible xl:items-start"
+      className="flex gap-3 overflow-x-auto snap-x snap-mandatory no-scrollbar pb-2 -mx-4 px-4 scroll-px-4 md:mx-0 md:px-0 md:scroll-px-0 xl:grid xl:grid-cols-6 xl:overflow-visible xl:items-stretch"
     >
       {colunas.map(col => {
         const itens = cartoes.filter(c => c.coluna === col.id)
@@ -451,7 +451,7 @@ export function QuadroKanban<T extends CartaoBase>({ colunas, cartoes, renderCar
           >
             <header className="flex items-center gap-2 px-1.5 pt-1 pb-1.5">
               <span className={`w-2 h-2 rounded-full shrink-0 ${col.cor}`} />
-              <h3 className="text-[13.5px] font-semibold truncate">{col.titulo}</h3>
+              <h3 className="text-[13.5px] font-semibold leading-tight">{col.titulo}</h3>
               <span className={`ml-auto text-[11px] font-semibold px-2 py-px rounded-full border ${dark ? 'bg-zinc-900 border-zinc-700 text-zinc-300' : 'bg-white border-zinc-200 text-zinc-500'}`}>
                 {col.contagem ?? itens.length}
               </span>

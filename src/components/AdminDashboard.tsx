@@ -15,6 +15,8 @@ import { notificarWhatsApp, buscarGruposWhatsApp } from '@/actions/whatsapp'
 import { useAdminData } from '@/hooks/useAdminData'
 import { QuadroKanban, type DecisaoQuadro } from '@/components/kanban/QuadroKanban'
 import { prontoParaPostar } from '@/lib/status-material'
+import { ModelosCiclo } from './ModelosCiclo'
+import { emProducaoInicial, prazoDelegado, filtrarCiclos, semMarcador } from '../lib/ciclos'
 import { getDriveFolderFiles, getDriveFolderItems } from '@/actions/google'
 import { AnexadorInstrucao, ListaAnexos } from '@/components/AnexosInstrucao'
 import { separarAnexos, textoComAnexos, type AnexoInstrucao } from '@/lib/anexos-instrucao'
@@ -152,11 +154,12 @@ const getRawVideoUrl = (url: string) => {
   return url;
 }
 
-type PlanSub = 'analise' | 'aprovados' | 'decupagem' | 'problemas' | 'decupado' | 'manual'
+type PlanSub = 'analise' | 'aprovados' | 'decupagem' | 'problemas' | 'decupado' | 'manual' | 'fila'
 const PLAN_SUBS: { id: PlanSub; label: string; dot: string }[] = [
   { id: 'manual', label: 'Para produzir', dot: 'bg-zinc-400' },
-  { id: 'analise', label: 'Em análise', dot: 'bg-pink-500' },
-  { id: 'aprovados', label: 'Aprovados', dot: 'bg-green-500' },
+  { id: 'analise', label: 'Roteiros em análise', dot: 'bg-pink-500' },
+  { id: 'aprovados', label: 'Roteiros aprovados', dot: 'bg-green-500' },
+  { id: 'fila', label: 'Para decupar', dot: 'bg-orange-500' },
   { id: 'decupagem', label: 'Em decupagem', dot: 'bg-blue-500' },
   { id: 'problemas', label: 'Problemas', dot: 'bg-red-500' },
   { id: 'decupado', label: 'Material decupado', dot: 'bg-purple-500' },
@@ -434,10 +437,10 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const [relSub, setRelSubState] = useState<RelSub>('resumo')
   // Planner: ver as etapas em lista (uma por página) ou em quadro (todas lado a lado). A escolha fica guardada.
   const [vistaPlanner, setVistaPlannerState] = useState<'lista' | 'quadro'>('lista')
-  useEffect(() => { try { if (localStorage.getItem('planner-vista') === 'quadro') setVistaPlannerState('quadro'); } catch { /* ignora */ } }, []);
+  useEffect(() => { try { if (localStorage.getItem('planner-vista') === 'quadro') setVistaPlannerState(['manual','problemas'].includes(new URLSearchParams(location.search).get('sub')||'') ? 'lista' : 'quadro'); } catch { /* ignora */ } }, []);
   const setVistaPlanner = (v: 'lista' | 'quadro') => { setVistaPlannerState(v); try { localStorage.setItem('planner-vista', v); } catch { /* ignora */ } };
   // Ciclo aberto pelo quadro (painel lateral com as tarefas dele)
-  const [cicloAberto, setCicloAberto] = useState<{ clienteId: string; ciclo: string } | null>(null)
+  const [cicloAberto, setCicloAberto] = useState<{ clienteId: string; ciclo: string; coluna: PlanSub } | null>(null)
   const [filtroQuadro, setFiltroQuadro] = useState<{ clienteId: string; ciclo: string }>({ clienteId: '', ciclo: '' })
 
   useEffect(() => {
@@ -454,6 +457,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const setActiveTab = (tab: any, sub?: string) => {
     startTransition(() => {
       setActiveTabState(tab);
+      setCicloAberto(null);
+      if(tab === 'planejamento' && (sub === 'manual' || sub === 'problemas')) setVistaPlanner('lista');
       if (sub && tab === 'planejamento') setPlanSubState(sub as PlanSub);
       if (sub && tab === 'relatorios') setRelSubState(sub as RelSub);
     });
@@ -563,6 +568,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   // Altera campos da tarefa na hora (status, responsáveis, entrega, título) e desfaz se o banco recusar
   const atualizarCamposTarefa = async (material: Material, patch: Partial<Material>) => {
     const atual = materiais.find(x => x.id === material.id) || material;
+    if (patch.status && atual.tags?.includes('_para_produzir')) patch = {...patch,tags:semMarcador(atual.tags)};
     const antes: Partial<Material> = {};
     (Object.keys(patch) as (keyof Material)[]).forEach(k => { (antes as any)[k] = atual[k]; });
     setMateriais(prev => prev.map(x => x.id === material.id ? { ...x, ...patch } : x));
@@ -575,6 +581,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       setMateriais(prev => prev.map(x => x.id === material.id ? { ...x, ...antes } : x));
       return false;
     }
+    if ('data_limite' in patch) registrarLogAdmin(material.id, patch.data_limite ? 'Prazo definido para ' + fmtDate(patch.data_limite) : 'Prazo removido');
     return true;
   };
 
@@ -647,6 +654,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     }
   }
   const [loteForm, setLoteForm] = useState({ cliente_id: '', ciclo: '1', link_bruto: '' })
+  const [versaoModelo, setVersaoModelo] = useState(0);
   const [loteItens, setLoteItens] = useState([{ id: 1, titulo: '', roteiro: '' }])
   const [isImportModalOpen, setIsImportModalOpen] = useState(false)
   const [plannerTaskId, setPlannerTaskId] = useState('')
@@ -663,7 +671,6 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   // A janela de link tem dois usos: "material" (o gestor entrega o material já decupado, como se fosse o decupador)
   // e "pasta" (a pasta com o material gravado, que o decupador usa quando a tarefa é delegada a ele)
   const [linkModo, setLinkModo] = useState<'material' | 'pasta'>('material')
-  const [linkAlvos, setLinkAlvos] = useState<Material[]>([])
   const [newLinkBruto, setNewLinkBruto] = useState('')
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [zoomMode, setZoomMode] = useState<'fit' | 'fill'>('fit');
@@ -888,6 +895,26 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     designers,
     planners
   } = useAdminData(initialMaterials, initialClientes);
+  const [participantes,setParticipantes] = useState<Record<string,string[]>>({});
+  useEffect(() => {
+    if(activeTab !== 'materiais-aprovados' || !filaMateriaisAprovados.length) return;
+    let ativo = true;
+    supabase.from('logs_acesso').select('material_id,evento')
+      .in('material_id',filaMateriaisAprovados.map(m=>m.id))
+      .like('evento','%Delegado para %').then(({data})=>{
+        if(!ativo || !data) return;
+        const nomes:Record<string,string[]> = {};
+        for(const log of data) {
+          const nome = log.evento.split(': ').slice(1).join(': ').trim();
+          if(nome) (nomes[log.material_id] ||= []).push(nome);
+        }
+        setParticipantes(nomes);
+      });
+    return ()=>{ativo=false};
+  },[activeTab,filaMateriaisAprovados,supabase]);
+  const rascunhos = materiais.filter(emProducaoInicial);
+  const aguardando = filaEmDecupagem.filter(m => m.status === 'planejamento');
+  const iniciadas = filaEmDecupagem.filter(m => m.status === 'em_organizacao');
 
   // ---------- Conversa do portal (cliente <-> equipe) ----------
   const [conversaAdmin, setConversaAdmin] = useState<MensagemConversa[]>([]);
@@ -1054,7 +1081,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       let matchFilter = true;
       if (usarFiltroPrazo) {
         const prazo = m.data_limite ? m.data_limite.slice(0, 10) : null;
-        if (activeFilter === 'hoje') matchFilter = prazo === hoje;
+        if (activeFilter === 'concluidas') matchFilter = prontoParaPostar(m);
+        else if (activeFilter === 'hoje') matchFilter = prazo === hoje;
         else if (activeFilter === 'atrasadas') matchFilter = !!m.data_limite && isDateLate(m.data_limite);
         else if (activeFilter === 'futuras') matchFilter = !!prazo && prazo > hoje;
       }
@@ -1102,7 +1130,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const groupedAnaliseRoteiro = useMemo(() => groupItems(filaAnaliseRoteiro), [filaAnaliseRoteiro, groupItems]);
   const groupedProblemasDecupagem = useMemo(() => groupItems(filaProblemasDecupagem), [filaProblemasDecupagem, groupItems]);
   const groupedRoteiros = useMemo(() => groupItems(filaRoteirosAprovados), [filaRoteirosAprovados, groupItems]);
-  const groupedEmDecupagem = useMemo(() => groupItems(filaEmDecupagem), [filaEmDecupagem, groupItems]);
+  const groupedEmDecupagem = useMemo(() => groupItems(filaEmDecupagem.filter(m => m.status === (planSub === 'fila' ? 'planejamento' : 'em_organizacao'))), [filaEmDecupagem, groupItems, planSub]);
   const groupedProducao = useMemo(() => groupItems(filaProducaoPronta), [filaProducaoPronta, groupItems]);
   const groupedMateriaisAprovacao = useMemo(() => groupItems(filaMateriaisAprovacao), [filaMateriaisAprovacao, groupItems]);
   const groupedAjustes = useMemo(() => groupItems(notificacoesAjustes), [notificacoesAjustes, groupItems]);
@@ -1401,29 +1429,28 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     }
   }
 
-  const abrirLinkMaterial = (itens: Material[]) => {
-    if (!itens.length) return;
-    setLinkModo('material'); setLinkAlvos(itens); setSelectedMaterial(itens[0]);
-    setNewLinkBruto(itens.length === 1 ? (itens[0].link_organizado || '') : (itens.every(i => i.link_organizado && i.link_organizado === itens[0].link_organizado) ? itens[0].link_organizado! : ''));
+  const abrirLinkMaterial = (m: Material) => {
+    setLinkModo('material'); setSelectedMaterial(m);
+    setNewLinkBruto(m.link_organizado || '');
     setIsLinkBrutoModalOpen(true);
   };
   const abrirPastaMaterial = (m: Material) => {
-    setLinkModo('pasta'); setLinkAlvos([m]); setSelectedMaterial(m); setNewLinkBruto(m.link_bruto || ''); setIsLinkBrutoModalOpen(true);
+    setLinkModo('pasta'); setSelectedMaterial(m); setNewLinkBruto(m.link_bruto || ''); setIsLinkBrutoModalOpen(true);
   };
   // Tarefas que ainda não chegaram em "Material decupado": ao receber o link, vão para lá
   const ANTES_DO_DECUPADO = ['roteiro_aprovado', 'planejamento', 'em_organizacao', 'faltando_material', 'verificar_material'];
   const salvarLinkMaterial = async () => {
     const url = newLinkBruto.trim();
-    if (!url || !linkAlvos.length) return;
+    if (!url || !selectedMaterial) return;
     setLoading(true);
-    const avanca = (m: Material) => ANTES_DO_DECUPADO.includes(m.status) || filaRoteirosAprovados.some(x => x.id === m.id);
-    const res = await Promise.all(linkAlvos.map(m => supabase.from('materiais').update(avanca(m) ? { link_organizado: url, status: 'organizado' } : { link_organizado: url }).eq('id', m.id)));
-    const erro = res.find(r => r.error)?.error;
-    if (erro) toast.error(`Não foi possível salvar o link. ${erro.message}`);
+    const m = selectedMaterial;
+    const avanca = ANTES_DO_DECUPADO.includes(m.status) || filaRoteirosAprovados.some(x => x.id === m.id);
+    const patch = avanca ? { link_organizado: url, status: 'organizado' } : { link_organizado: url };
+    const {data,error} = await supabase.from('materiais').update(patch).eq('id', m.id).eq('status',m.status).select('id');
+    if (error || !data?.length) toast.error(error?.message || 'A tarefa mudou. Atualize e tente novamente.');
     else {
-      const movidas = linkAlvos.filter(avanca).length;
-      linkAlvos.forEach(m => registrarLogAdmin(m.id, avanca(m) ? '📁 Material decupado entregue pelo gestor' : '📁 Link do material decupado atualizado'));
-      toast.success(movidas ? `${qtd(movidas, 'tarefa foi', 'tarefas foram')} para Material decupado!` : 'Link atualizado!');
+      registrarLogAdmin(m.id, avanca ? '📁 Material decupado entregue pelo gestor' : '📁 Link do material decupado atualizado');
+      toast.success(avanca ? 'Tarefa movida para Material decupado!' : 'Link atualizado!');
       setIsLinkBrutoModalOpen(false);
       loadData();
     }
@@ -1437,6 +1464,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   }
 
   const handleEnviarRoteiroCliente = async (material: Material) => {
+    if(emProducaoInicial(material)) return toast.error('Envie o roteiro para análise primeiro.');
     setActionLoading(material.id);
     const { data, error } = await supabase.from('materiais').update({ status: 'roteiro_pendente' })
       .eq('id', material.id).eq('status', 'analise_roteiro').select('id');
@@ -1489,7 +1517,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   }
 
   const handleEnviarLoteRoteiroCliente = async (itens: Material[]) => {
-    const enviar = itens.filter(i => i.status === 'analise_roteiro');
+    const enviar = itens.filter(i => i.status === 'analise_roteiro' && !emProducaoInicial(i));
     if (!enviar.length) return;
     setLoading(true);
     const { data, error } = await supabase.from('materiais').update({ status: 'roteiro_pendente' })
@@ -1755,7 +1783,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       updateData = {
         planner_id: selectedPlannerId,
         status: 'planejamento',
-        data_limite: delegationDeadline || null
+        ...(delegationDeadline ? { data_limite: delegationDeadline } : {})
       };
     } else {
       updateData = {
@@ -1784,6 +1812,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       if (!mat) return null;
 
       let individualUpdate: any = { ...updateData };
+      const novoPrazo = prazoDelegado(mat, individualUpdate);
+      if (novoPrazo) individualUpdate.data_limite = novoPrazo;
       
       let newFeedbackParts: string[] = [];
       const instrPlanner = textoComAnexos(adminFeedbackPlanner, anexosPlanner);
@@ -1837,6 +1867,9 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       
       // LOG
       selectedItemsToDelegate.forEach(mId => {
+        const anterior = materiais.find(m=>m.id===mId);
+        const prazo = updateData.data_limite || (anterior && prazoDelegado(anterior,updateData));
+        if(prazo) registrarLogAdmin(mId,'Prazo definido para '+fmtDate(prazo));
         if (delegationType === 'planner') {
           const pName = membros.find(m => m.id === selectedPlannerId)?.nome || 'Decupador';
           registrarLogAdmin(mId, `🔄 Delegado para Decupador: ${pName}`);
@@ -1897,18 +1930,20 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const removerItemLote = (id: number) => setLoteItens(loteItens.filter(i => i.id !== id));
   const atualizarItemLote = (id: number, campo: string, valor: string) => setLoteItens(loteItens.map(i => i.id === id ? { ...i, [campo]: valor } : i));
 
-  const criarLoteProducao = async () => {
+  const criarLoteProducao = async (rascunho = false) => {
     if (!loteForm.cliente_id) return toast.error("Selecione o Cliente no cabeçalho do lote.");
-    const itensInvalidos = loteItens.filter(i => !i.titulo || !i.roteiro);
+    if (!Number.isInteger(Number(loteForm.ciclo)) || Number(loteForm.ciclo)<1 || Number(loteForm.ciclo)>12) return toast.error('Selecione um ciclo entre 1 e 12.');
+    const itensInvalidos = loteItens.filter(i => !i.titulo.trim() || !i.roteiro.trim());
     if (itensInvalidos.length > 0) return toast.error("Preencha o título e o roteiro de todas as subtarefas.");
     setLoading(true);
     // Mesmo cuidado da importação do ClickUp: horários escalonados mantêm a ordem em que o lote foi digitado
     const agora = Date.now();
-    const insercoes = loteItens.map((item, i) => ({ cliente_id: loteForm.cliente_id, ciclo: parseInt(loteForm.ciclo) || 1, link_bruto: loteForm.link_bruto || null, titulo: item.titulo, roteiro: item.roteiro, status: 'analise_roteiro', created_at: new Date(agora - i).toISOString() }));
+    const insercoes = loteItens.map((item, i) => ({ cliente_id: loteForm.cliente_id, ciclo: parseInt(loteForm.ciclo) || 1, link_bruto: loteForm.link_bruto || null, titulo: item.titulo, roteiro: item.roteiro, status: 'analise_roteiro', ...(rascunho ? {tags: ['_para_produzir']} : {}), created_at: new Date(agora - i).toISOString() }));
     const { error } = await supabase.from('materiais').insert(insercoes);
     if (error) { toast.error("Erro ao enviar lote: " + error.message); setLoading(false); return; }
-    toast.success(`${qtd(loteItens.length, 'tarefa', 'tarefas')} criadas e enviadas para Roteiro em Análise!`);
+    toast.success(`${qtd(loteItens.length, 'tarefa', 'tarefas')} criadas em ${rascunho ? 'Para produzir' : 'Roteiros em análise'}!`);
     setLoteForm({ cliente_id: '', ciclo: '1', link_bruto: '' });
+    setVersaoModelo(v=>v+1);
     setLoteItens([{ id: Date.now(), titulo: '', roteiro: '' }]); loadData(); setLoading(false);
   }
 
@@ -2186,7 +2221,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     analise_roteiro: { label: 'Em análise', cls: 'bg-pink-50 text-pink-600 dark:bg-pink-900/20 dark:text-pink-400' },
     roteiro_pendente: { label: 'Aguardando cliente', cls: 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400' },
     roteiro_aprovado: { label: 'Roteiro aprovado', cls: 'bg-orange-50 text-orange-700 dark:bg-orange-900/20 dark:text-orange-400' },
-    planejamento: { label: 'Aguardando decupagem', cls: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300' },
+    planejamento: { label: 'Para decupar', cls: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300' },
     em_organizacao: { label: 'Decupando', cls: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400' },
     faltando_material: { label: 'Falta material', cls: 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400' },
     verificar_material: { label: 'Verificar material', cls: 'bg-yellow-50 text-yellow-700 dark:bg-yellow-900/20 dark:text-yellow-400' },
@@ -2204,7 +2239,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       <span className="w-1.5 h-1.5 rounded-full bg-current" />{label}
     </span>
   );
-  const statusOf = (m: Material) => STATUS_INFO[m.status] || { label: String(m.status), cls: STATUS_INFO.concluido.cls };
+  const statusOf = (m: Material) => emProducaoInicial(m) ? {label:'Para produzir',cls:STATUS_INFO.planejamento.cls} : STATUS_INFO[m.status] || { label: String(m.status), cls: STATUS_INFO.concluido.cls };
   // Opções do seletor de status no painel da tarefa (rótulos repetidos ganham o complemento da etapa)
   const STATUS_OPCOES: { value: string; label: string; cls: string }[] = Object.entries(STATUS_INFO).map(([value, { label, cls }]) => ({
     value,
@@ -2296,6 +2331,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     });
     return c;
   };
+  const totaisInicio = countPipeline(materiais);
   // ATALHOS DO INÍCIO: todo número clicável leva aos itens que ele conta.
   // Se a etapa tem página própria com exatamente esses itens, abre a página já com os clientes expandidos;
   // senão, filtra a própria lista do Início e expande os clientes/ciclos para os itens aparecerem.
@@ -2333,7 +2369,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     setTimeout(() => document.getElementById('lista-inicio')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
   };
   // Destino de cada coluna de contagem por cliente
-  const abrirContagem = (key: (typeof PIPELINE)[number]['key'], clienteId: string) => {
+  const abrirContagem = (key: (typeof PIPELINE)[number]['key'], clienteId?: string) => {
     if (key === 'ajustes') irParaPaginaEtapa('ajustes', clienteId);
     else if (key === 'revisao') irParaPaginaEtapa('aprovacao', clienteId);
     else if (key === 'roteiro') filtrarInicio('roteiros', clienteId);
@@ -2392,7 +2428,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       </div>
     );
   };
-  const fmtDate = (d: string) => new Date(d + 'T12:00:00').toLocaleDateString('pt-BR');
+  const fmtDate = (d: string) => new Date(d.slice(0,10) + 'T12:00:00').toLocaleDateString('pt-BR');
   const entregaCell = (m: Material, ignoreLate = false) => {
     if (!m.data_limite) return <span className="text-xs text-zinc-400">—</span>;
     const late = !ignoreLate && isDateLate(m.data_limite) && !['aprovado', 'post_aprovado', 'concluido'].includes(m.status);
@@ -2458,8 +2494,9 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     <div className={`${tc.bgCard} border border-dashed ${tc.borderStrong} rounded-2xl p-10 text-center`}><p className="text-sm text-zinc-500">{text}</p></div>
   );
 
-  const clientInitial = (nome?: string) => (
-    <span className="w-7 h-7 rounded-full bg-brand-soft text-brand text-xs font-semibold inline-flex items-center justify-center shrink-0">{(nome || '?').trim()[0]?.toUpperCase()}</span>
+  const logos = new Map(clientes.map(c=>[c.id,c.logo_url]));
+  const clientInitial = (nome?: string, id?: string) => (
+    <span className="relative overflow-hidden w-7 h-7 rounded-full bg-brand-soft text-brand text-xs font-semibold inline-flex items-center justify-center shrink-0">{(nome || '?').trim()[0]?.toUpperCase()}{id && logos.get(id) && <img key={logos.get(id)} alt="" className="absolute inset-0 size-full object-contain bg-white" src={logos.get(id)} onError={e => {e.currentTarget.hidden = true}} />}</span>
   );
   // Card de um cliente com as tarefas dele (fechado por padrão; clique no cabeçalho abre)
   const clientGroup = (key: string, nome: string, count: string, body: React.ReactNode, accent?: string) => {
@@ -2468,7 +2505,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       <div key={key} id={`grupo-${key}`} className={`${tc.bgCard} rounded-2xl border ${tc.borderStrong} overflow-visible scroll-mt-24`}>
         <button type="button" onClick={() => setOpenGroups(prev => collapsed ? [...prev, key] : prev.filter(k => k !== key))} className={`w-full flex items-center gap-3 px-5 py-4 text-left ${collapsed ? '' : `border-b ${tc.borderStrong}`}`}>
           {accent && <span className={`w-[3px] h-5 rounded-full ${accent}`} />}
-          {clientInitial(nome)}
+          {clientInitial(nome, key.slice(key.indexOf("-")+1))}
           <h3 className="font-semibold text-[15px] truncate">{nome}</h3>
           <span className="text-xs font-medium px-2 py-0.5 rounded-md bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300 shrink-0">{count}</span>
           <ChevronDown size={18} className={`ml-auto text-zinc-400 transition-transform ${collapsed ? '-rotate-90' : ''}`} />
@@ -2761,7 +2798,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 <span
                   onClick={(e) => { e.stopPropagation(); abrirTituloInline(m); }}
                   title="Clique para editar o título"
-                  className="font-medium text-sm truncate cursor-text hover:underline decoration-zinc-300 underline-offset-4"
+                  className="font-medium text-sm whitespace-normal break-words [overflow-wrap:anywhere] cursor-text hover:underline decoration-zinc-300 underline-offset-4"
                 >{m.titulo}</span>
               )}
               {(msgsNaoLidas[m.id] || 0) > 0 && <span className="shrink-0 inline-flex items-center gap-1 text-[11px] font-semibold text-brand" title="O cliente mandou mensagem no portal"><span className="w-1.5 h-1.5 rounded-full bg-brand" />Nova mensagem</span>}
@@ -2837,10 +2874,11 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const planCounts: Record<PlanSub, number> = {
     analise: filaAnaliseRoteiro.length,
     aprovados: filaRoteirosAprovados.length,
-    decupagem: filaEmDecupagem.length,
+    decupagem: iniciadas.length,
+    fila: aguardando.length,
     problemas: filaProblemasDecupagem.length,
     decupado: filaProducaoPronta.length,
-    manual: 0,
+    manual: rascunhos.length,
   };
   const totalPlanejamento = Object.values(planCounts).reduce((a, b) => a + b, 0);
 
@@ -3038,7 +3076,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
         <nav className={`flex-1 ${isSidebarCollapsed ? 'px-2' : 'px-4'} space-y-0.5 overflow-y-auto pb-4 custom-scrollbar`}>
           {!isSidebarCollapsed && <p className="px-2.5 text-[11px] font-semibold text-zinc-400 tracking-wider uppercase mb-2 mt-1">Fluxo de trabalho</p>}
           {navItem('geral', 'Início', Home)}
-          {navGroup('planejamento', 'Planner', ListTodo, PLAN_SUBS.map(s => ({ ...s, count: planCounts[s.id], danger: s.id === 'problemas' })), planSub, totalPlanejamento)}
+          {navGroup('planejamento', 'Criação', ListTodo, PLAN_SUBS.map(s => ({ ...s, count: planCounts[s.id], danger: s.id === 'problemas' })), planSub, totalPlanejamento)}
           {navItem('edicao', 'Edição', Clapperboard)}
           {navItem('materiais-aprovacao', 'Aprovação interna', ClipboardCheck, filaMateriaisAprovacao.length, 'bg-brand-soft text-brand')}
           {navItem('materiais-aprovados', 'Prontos para postar', CheckCircle2, filaMateriaisAprovados.length, 'bg-green-50 text-green-600 dark:bg-green-900/30 dark:text-green-400')}
@@ -3066,7 +3104,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
         <div className="flex justify-around items-center px-2 pt-2 pb-3">
           {([
             ['geral', 'Início', Home, 0],
-            ['planejamento', 'Planner', ListTodo, 0],
+            ['planejamento', 'Criação', ListTodo, 0],
             ['materiais-aprovacao', 'Aprovar', ClipboardCheck, filaMateriaisAprovacao.length],
             ['materiais-aprovados', 'Prontos', CheckCircle2, filaMateriaisAprovados.length],
           ] as const).map(([id, label, Icon, count]) => {
@@ -3097,9 +3135,9 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
         <nav className="flex items-center gap-0.5 min-w-0">
           {topLink('geral', 'Início', Home)}
           {topDropdown('planejamento',
-            <button type="button" title="Planner" className={`inline-flex items-center gap-2 px-3 py-2 rounded-[10px] text-[13.5px] font-medium whitespace-nowrap transition-colors ${activeTab === 'planejamento' ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+            <button type="button" title="Criação" className={`inline-flex items-center gap-2 px-3 py-2 rounded-[10px] text-[13.5px] font-medium whitespace-nowrap transition-colors ${activeTab === 'planejamento' ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
               <ListTodo size={17} className={activeTab === 'planejamento' ? '' : 'text-zinc-400'} />
-              <span className="hidden xl:inline">Planner</span>
+              <span className="hidden xl:inline">Criação</span>
               {totalPlanejamento ? <span className={`text-[11px] px-1.5 py-px rounded-md font-semibold ${activeTab === 'planejamento' ? 'bg-white text-brand' : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'}`}>{totalPlanejamento}</span> : null}
               <ChevronDown size={14} className={`transition-transform ${topMenuOpen === 'planejamento' ? 'rotate-180' : ''}`} />
             </button>,
@@ -3134,7 +3172,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             const planIcons: Record<PlanSub, { icon: any; cls: string; meta: string }> = {
               analise: { icon: FileText, cls: 'bg-pink-50 text-pink-600 dark:bg-pink-900/20 dark:text-pink-400', meta: `${qtd(filaAnaliseRoteiro.length, 'roteiro', 'roteiros')} · ${qtd(Object.keys(groupedAnaliseRoteiro).length, 'cliente', 'clientes')}` },
               aprovados: { icon: CheckCircle2, cls: 'bg-green-50 text-green-600 dark:bg-green-900/20 dark:text-green-400', meta: `${qtd(filaRoteirosAprovados.length, 'roteiro', 'roteiros')} · ${qtd(Object.keys(groupedRoteiros).length, 'cliente', 'clientes')}` },
-              decupagem: { icon: Folder, cls: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400', meta: `${qtd(filaEmDecupagem.length, 'tarefa', 'tarefas')} · ${qtd(Object.keys(groupedEmDecupagem).length, 'cliente', 'clientes')}` },
+              decupagem: { icon: Folder, cls: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400', meta: `${qtd(iniciadas.length, 'tarefa', 'tarefas')} · ${qtd(Object.keys(groupedEmDecupagem).length, 'cliente', 'clientes')}` },
+              fila: {icon: Folder, cls: 'bg-orange-50 text-orange-600', meta: qtd(aguardando.length,'tarefa','tarefas')},
               problemas: { icon: AlertCircle, cls: 'bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400', meta: `${qtd(filaProblemasDecupagem.length, 'tarefa', 'tarefas')} · ${qtd(Object.keys(groupedProblemasDecupagem).length, 'cliente', 'clientes')}` },
               decupado: { icon: Folder, cls: 'bg-purple-50 text-purple-600 dark:bg-purple-900/20 dark:text-purple-400', meta: `${qtd(filaProducaoPronta.length, 'tarefa', 'tarefas')} · ${qtd(Object.keys(groupedProducao).length, 'cliente', 'clientes')}` },
               manual: { icon: LayoutList, cls: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300', meta: `${loteItens.length} ${loteItens.length === 1 ? 'item' : 'itens'}` },
@@ -3153,10 +3192,11 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             // ===== Quadro (Kanban): um cartão por ciclo de cliente em cada etapa =====
             type CartaoCiclo = { id: string; coluna: PlanSub; clienteId: string; clienteNome: string; ciclo: string; itens: Material[] };
             const ETAPAS_QUADRO: { id: PlanSub; grupos: Record<string, any>; vazio: string }[] = [
+              { id: 'manual', grupos: groupItems(rascunhos), vazio: 'Nenhum roteiro para produzir' },
               { id: 'analise', grupos: groupedAnaliseRoteiro, vazio: 'Nenhum roteiro em análise' },
               { id: 'aprovados', grupos: groupedRoteiros, vazio: 'Nenhum roteiro aprovado' },
-              { id: 'decupagem', grupos: groupedEmDecupagem, vazio: 'Nada com o decupador' },
-              { id: 'problemas', grupos: groupedProblemasDecupagem, vazio: 'Nenhum problema' },
+              { id: 'fila', grupos: groupItems(aguardando), vazio: 'Nenhuma tarefa na fila' },
+              { id: 'decupagem', grupos: groupItems([...iniciadas, ...filaProblemasDecupagem]), vazio: 'Nada em decupagem' },
               { id: 'decupado', grupos: groupedProducao, vazio: 'Nenhuma pasta pronta' },
             ];
             const numCiclo = (l: string) => parseInt(l.replace(/\D/g, '')) || 0;
@@ -3167,10 +3207,10 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             );
             const colunasQuadro = ETAPAS_QUADRO.map(e => {
               const s = PLAN_SUBS.find(x => x.id === e.id)!;
-              return { id: e.id, titulo: s.label, cor: s.dot, contagem: planCounts[e.id], vazio: e.vazio };
+              return { id: e.id, titulo: s.label, cor: s.dot, vazio: e.vazio };
             });
             const unidadeDe = (col: PlanSub): [string, string] => col === 'analise' || col === 'aprovados' ? ['roteiro', 'roteiros'] : ['tarefa', 'tarefas'];
-            const fmtDia = (d: string) => { const [, mm, dd] = d.slice(0, 10).split('-'); return `${dd}/${mm}`; };
+            const fmtDia = (d: string) => { const [, mm, dd] = d.slice(0, 10).split('-'); return `${dd}/${mm}/${d.slice(0,4)}`; };
             const chipCartao = (txt: string, cls: string) => <span className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md ${cls}`}>{txt}</span>;
 
             const cartaoCiclo = (c: CartaoCiclo) => {
@@ -3180,42 +3220,14 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               const proximo = prazos[0];
               const atrasado = !!proximo && isDateLate(proximo);
               const novas = c.itens.reduce((a, m) => a + (msgsNaoLidas[m.id] || 0), 0);
-              const semLink = c.itens.filter(m => !m.link_bruto).length;
-              const decupadores = Array.from(new Set(c.itens.map(m => m.planner_id).filter(Boolean))).map(id => membros.find(mb => mb.id === id)?.nome?.split(' ')[0]).filter(Boolean);
-              const chips: React.ReactNode[] = [];
-              if (c.coluna === 'analise') {
-                const pendentes = c.itens.filter(m => m.status === 'roteiro_pendente').length;
-                const internos = c.itens.length - pendentes;
-                if (internos) chips.push(chipCartao(`${internos} em análise interna`, 'bg-pink-50 text-pink-700 dark:bg-pink-900/20 dark:text-pink-400'));
-                if (pendentes) chips.push(chipCartao(`${pendentes} aguardando cliente`, 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400'));
-              }
-              if (c.coluna === 'aprovados') chips.push(chipCartao('Aguardando decupagem', 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400'));
-              if (c.coluna === 'decupagem') chips.push(semLink ? chipCartao(`${semLink} sem pasta do material`, 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400') : chipCartao(decupadores.length ? `Com ${decupadores.join(', ')}` : 'Com o decupador', 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400'));
-              if (c.coluna === 'problemas') {
-                const faltando = c.itens.filter(m => m.status === 'faltando_material').length;
-                const verificar = c.itens.length - faltando;
-                if (faltando) chips.push(chipCartao(`${faltando} material faltando`, 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400'));
-                if (verificar) chips.push(chipCartao(`${verificar} verificar material`, 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400'));
-              }
-              if (c.coluna === 'decupado') chips.push(chipCartao('Drive pronto', 'bg-purple-50 text-purple-700 dark:bg-purple-900/20 dark:text-purple-400'));
-              const [sing, plur] = unidadeDe(c.coluna);
+              const problemas = c.itens.filter(m => ['faltando_material','verificar_material'].includes(m.status)).length;
               return (
                 <div className={`${tc.bgCard} border ${tc.borderStrong} rounded-xl p-3 flex flex-col gap-2 text-left transition-[border-color,box-shadow] duration-150 hover:shadow-[0_4px_12px_rgba(12,16,32,0.08)] ${theme === 'dark' ? 'hover:border-zinc-500' : 'hover:border-zinc-300'} ${atrasado ? 'border-l-[3px] border-l-red-500' : ''}`}>
                   <div className="flex items-center gap-2 min-w-0">
-                    {clientInitial(c.clienteNome)}
-                    <span className="font-semibold text-[14px] leading-tight truncate">{c.clienteNome}</span>
+                    {clientInitial(c.clienteNome, c.clienteId)}
+                    <span className="font-semibold text-[15px] [overflow-wrap:anywhere]">{c.clienteNome} · {fmtCiclo(c.ciclo)}</span>
                   </div>
-                  <div className="flex items-center gap-1.5 text-[12.5px] text-zinc-500">
-                    <Calendar size={13} className="shrink-0" />
-                    <span className="truncate">{fmtCiclo(c.ciclo)} · {c.coluna === 'aprovados' ? qtd(c.itens.length, 'roteiro aprovado', 'roteiros aprovados') : qtd(c.itens.length, sing, plur)}</span>
-                  </div>
-                  {(chips.length > 0 || novas > 0) && (
-                    <div className="flex flex-wrap gap-1">
-                      {chips.map((ch, i) => <Fragment key={i}>{ch}</Fragment>)}
-                      {novas > 0 && chipCartao(novas === 1 ? '1 mensagem nova' : `${novas} mensagens novas`, 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft')}
-                    </div>
-                  )}
-                  <div className={`flex items-center gap-2 pt-2 mt-0.5 border-t ${tc.border}`}>
+                  <div className="flex items-center gap-2">
                     {pessoas.length ? (
                       <div className="flex -space-x-1.5">
                         {pessoas.slice(0, 3).map(p => <Avatar key={p.id} pessoa={p} tamanho={22} className={`ring-2 ${theme === 'dark' ? 'ring-zinc-900' : 'ring-white'}`} />)}
@@ -3225,6 +3237,10 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                     <span className={`ml-auto text-xs whitespace-nowrap ${atrasado ? 'text-red-500 font-semibold' : 'text-zinc-500'}`} title={proximo ? (atrasado ? 'Prazo mais próximo, já passou' : 'Prazo mais próximo') : 'Sem prazo'}>
                       {proximo ? `${atrasado ? 'Atrasado · ' : ''}${fmtDia(proximo)}` : 'Sem prazo'}
                     </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 text-sm"><ListTodo size={16}/>{qtd(c.itens.length,'subtarefa','subtarefas')}
+                    {!!problemas && chipCartao(qtd(problemas,'pendência','pendências'),'bg-red-100 text-red-800')}
+                    {!!novas && chipCartao(qtd(novas,'mensagem nova','mensagens novas'),'bg-brand-soft text-brand')}
                   </div>
                 </div>
               );
@@ -3249,75 +3265,37 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 action: { label: 'Desfazer', onClick: async () => { const r = await Promise.all(antes.map(({ m, prev }) => atualizarCamposTarefa(m, prev))); if (r.every(Boolean)) { antes.forEach(({ m }) => registrarLogAdmin(m.id, '↩ Movimento no quadro desfeito')); toast.success('Desfeito.'); } } },
               });
             };
+            const enviarParaAnalise = async (itens: Material[]) => {
+              const resultados = await Promise.all(itens.map(m => atualizarCamposTarefa(m,{tags:semMarcador(m.tags)})));
+              if(resultados.every(Boolean)) toast.success('Roteiros enviados para análise.');
+            };
             const nomeEtapa = (id: string) => PLAN_SUBS.find(x => x.id === id)?.label || id;
-            // Regras de soltar, iguais para um ciclo inteiro ou para um roteiro só (filtro de cliente e ciclo)
-            const decidirSoltar = (alvo: { clienteId: string; ciclo: string; clienteNome: string; itens: Material[] }, coluna: PlanSub, para: string, de: string, novoId: string, umSo: boolean): DecisaoQuadro => {
+            const soltarCiclo = (alvo: CartaoCiclo, para: string, de: string): DecisaoQuadro => {
+              const coluna = alvo.coluna;
+              const novoId = `${para}|${alvo.clienteId}|${alvo.ciclo}`;
               const mover = (patch: Partial<Material>): DecisaoQuadro => ({ mover: () => { moverTarefas(alvo.itens, patch, nomeEtapa(para), unidadeDe(coluna)); return novoId; } });
-              const onde = umSo ? 'Abra a tarefa' : 'Abra o ciclo';
+
               if (de === 'analise' && alvo.itens.some(m => m.status === 'roteiro_pendente')) {
                 return { voltar: true, aviso: 'Há roteiros aguardando aprovação do cliente.' };
               }
               if (de === 'analise' && para === 'aprovados') return mover({ status: 'roteiro_aprovado' });
               if (de === 'aprovados' && para === 'analise') return mover({ status: 'analise_roteiro' });
-              if (de === 'aprovados' && para === 'decupagem') return { voltar: true, depois: () => abrirDelegacaoDecupador(alvo) };
-              if (de === 'decupagem' && para === 'aprovados') return mover({ status: 'roteiro_aprovado', planner_id: null });
-              // Soltar em Material decupado = o gestor entrega o material decupado: abre a janela do Link
-              if (para === 'decupado' && (de === 'aprovados' || de === 'decupagem' || de === 'problemas')) return { voltar: true, depois: () => abrirLinkMaterial(alvo.itens) };
-              if (para === 'problemas') return { voltar: true, aviso: 'Quem marca problema é o decupador.' };
-              if (de === 'problemas') return { voltar: true, aviso: umSo ? 'Abra a tarefa na lista e use "Resolver problema".' : `${onde} e use "Resolver problema" em cada tarefa.` };
-              if (de === 'decupado' && para === 'decupagem') return { voltar: true, aviso: umSo ? 'Use "Devolver ao decupador" na lista.' : `${onde} e use "Devolver ao decupador" em cada tarefa.` };
+              if (de === 'manual' && para === 'analise') return {voltar:true, depois: () => enviarParaAnalise(alvo.itens)};
+              if (de === 'aprovados' && para === 'fila') return { voltar: true, depois: () => abrirDelegacaoDecupador(alvo) };
+              if (alvo.itens.some(m => ['faltando_material','verificar_material'].includes(m.status))) return {voltar:true,aviso:'Resolva as pendências na lista de Problemas.'};
+              if (de === 'fila' && para === 'decupagem') return mover({status:'em_organizacao'});
+              if (de === 'decupagem' && para === 'fila') return mover({status:'planejamento'});
+              if (de === 'fila' && para === 'aprovados') return mover({status:'roteiro_aprovado',planner_id:null});
+              if (para === 'decupado') return {voltar:true,aviso:'Abra o ciclo e adicione o link em cada subtarefa.'};
+              if (de === 'decupado' && para === 'decupagem') return { voltar: true, aviso: 'Use Devolver ao decupador na lista.' };
               return { voltar: true, aviso: `Não dá para mover de ${nomeEtapa(de)} direto para ${nomeEtapa(para)}.` };
             };
-            const soltarCiclo = (c: CartaoCiclo, para: string, de: string): DecisaoQuadro =>
-              decidirSoltar(c, c.coluna, para, de, `${para}|${c.clienteId}|${c.ciclo}`, false);
-
-            // ===== Filtros do quadro: com cliente e ciclo escolhidos, cada roteiro vira um cartão =====
+            // Filtros preservam cartões por cliente, ciclo e etapa.
             const clientesNoQuadro = Array.from(new Map(cartoesQuadro.map(c => [c.clienteId, c.clienteNome])).entries()).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
             const filtroCliente = clientesNoQuadro.some(([id]) => id === filtroQuadro.clienteId) ? filtroQuadro.clienteId : '';
             const ciclosDoCliente = Array.from(new Set(cartoesQuadro.filter(c => c.clienteId === filtroCliente).map(c => c.ciclo))).sort((a, b) => numCiclo(a) - numCiclo(b));
-            const filtroCiclo = filtroCliente && ciclosDoCliente.includes(filtroQuadro.ciclo) ? filtroQuadro.ciclo : '';
-            const cartoesFiltrados = filtroCliente ? cartoesQuadro.filter(c => c.clienteId === filtroCliente) : cartoesQuadro;
-            type CartaoTarefa = { id: string; coluna: PlanSub; m: Material; ciclo: CartaoCiclo };
-            const cartoesTarefa: CartaoTarefa[] = filtroCiclo
-              ? cartoesFiltrados.filter(c => c.ciclo === filtroCiclo).flatMap(c => c.itens.map(m => ({ id: m.id, coluna: c.coluna, m, ciclo: c })))
-              : [];
-            const cartaoTarefa = ({ m, coluna }: CartaoTarefa) => {
-              const pessoas = responsaveisDe(m).map(id => membros.find(mb => mb.id === id)).filter(Boolean) as MembroComNome[];
-              const prazo = m.data_limite ? String(m.data_limite).slice(0, 10) : '';
-              const atrasado = !!prazo && isDateLate(prazo);
-              const novas = msgsNaoLidas[m.id] || 0;
-              const chip =
-                coluna === 'analise' ? chipCartao(statusOf(m).label, statusOf(m).cls)
-                : coluna === 'aprovados' ? chipCartao('Aguardando decupagem', 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400')
-                : coluna === 'decupagem' ? (m.link_bruto ? chipCartao(m.planner_id ? `Com ${membros.find(mb => mb.id === m.planner_id)?.nome?.split(' ')[0] || 'o decupador'}` : 'Com o decupador', 'bg-blue-50 text-blue-700 dark:bg-blue-900/20 dark:text-blue-400') : chipCartao('Sem pasta do material', 'bg-amber-50 text-amber-700 dark:bg-amber-900/20 dark:text-amber-400'))
-                : coluna === 'problemas' ? chipCartao(m.status === 'faltando_material' ? 'Material faltando' : 'Verificar material', 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400')
-                : coluna === 'decupado' ? chipCartao('Drive pronto', 'bg-purple-50 text-purple-700 dark:bg-purple-900/20 dark:text-purple-400')
-                : null;
-              return (
-                <div className={`${tc.bgCard} border ${tc.borderStrong} rounded-xl p-3 flex flex-col gap-2 text-left transition-[border-color,box-shadow] duration-150 hover:shadow-[0_4px_12px_rgba(12,16,32,0.08)] ${theme === 'dark' ? 'hover:border-zinc-500' : 'hover:border-zinc-300'} ${atrasado ? 'border-l-[3px] border-l-red-500' : ''}`}>
-                  <span className="font-medium text-[14px] leading-snug line-clamp-2 break-words">{m.titulo || '(sem título)'}</span>
-                  {(chip || novas > 0) && (
-                    <div className="flex flex-wrap gap-1">
-                      {chip}
-                      {novas > 0 && chipCartao(novas === 1 ? '1 mensagem nova' : `${novas} mensagens novas`, 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft')}
-                    </div>
-                  )}
-                  <div className={`flex items-center gap-2 pt-2 mt-0.5 border-t ${tc.border}`}>
-                    {pessoas.length ? (
-                      <div className="flex -space-x-1.5">
-                        {pessoas.slice(0, 3).map(p => <Avatar key={p.id} pessoa={p} tamanho={22} className={`ring-2 ${theme === 'dark' ? 'ring-zinc-900' : 'ring-white'}`} />)}
-                        {pessoas.length > 3 && <span className={`w-[22px] h-[22px] rounded-full text-[10px] font-semibold inline-flex items-center justify-center ring-2 ${theme === 'dark' ? 'bg-zinc-800 text-zinc-300 ring-zinc-900' : 'bg-zinc-100 text-zinc-600 ring-white'}`}>+{pessoas.length - 3}</span>}
-                      </div>
-                    ) : <span className="text-xs text-zinc-400">Sem responsável</span>}
-                    <span className={`ml-auto text-xs whitespace-nowrap ${atrasado ? 'text-red-500 font-semibold' : 'text-zinc-500'}`}>
-                      {prazo ? `${atrasado ? 'Atrasada · ' : ''}${fmtDia(prazo)}` : 'Sem prazo'}
-                    </span>
-                  </div>
-                </div>
-              );
-            };
-            const soltarTarefa = (c: CartaoTarefa, para: string, de: string): DecisaoQuadro =>
-              decidirSoltar({ ...c.ciclo, itens: [c.m] }, c.coluna, para, de, c.m.id, true);
+            const filtroCiclo = !!filtroCliente && ciclosDoCliente.includes(filtroQuadro.ciclo) ? filtroQuadro.ciclo : '';
+            const cartoesFiltrados = filtrarCiclos(cartoesQuadro, filtroCliente, filtroCiclo);
             const seletor = `h-9 pl-3 pr-8 rounded-[10px] border ${tc.borderStrong} ${tc.bgCard} text-[13px] outline-none focus:border-brand min-w-0`;
             const filtrosQuadro = (
               <div className="flex flex-wrap items-center gap-2 mb-4">
@@ -3333,11 +3311,11 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 </select>
                 {filtroCliente && <button type="button" onClick={() => setFiltroQuadro({ clienteId: '', ciclo: '' })} className="text-[13px] font-medium text-brand hover:underline underline-offset-4 px-1">Limpar</button>}
                 <span className="w-full sm:w-auto sm:ml-auto text-[12.5px] text-zinc-500">
-                  {filtroCiclo ? `${qtd(cartoesTarefa.length, 'roteiro', 'roteiros')} deste ciclo · arraste um por vez` : 'Cada cartão é um ciclo de cliente · escolha cliente e ciclo para ver roteiro por roteiro'}
+                  {qtd(cartoesFiltrados.length,'cartão','cartões')} · Abra um ciclo para ver as subtarefas
                 </span>
               </div>
             );
-            const PREFIXO_GRUPO: Record<PlanSub, string> = { analise: 'analise', aprovados: 'rot', decupagem: 'emdec', problemas: 'prob', decupado: 'prod', manual: '' };
+            const PREFIXO_GRUPO: Record<PlanSub, string> = { analise: 'analise', aprovados: 'rot', decupagem: 'emdec', problemas: 'prob', decupado: 'prod', manual: '', fila: 'emdec' };
             const verNaLista = (coluna: PlanSub, clienteId: string) => {
               const key = `${PREFIXO_GRUPO[coluna]}-${clienteId}`;
               setCicloAberto(null);
@@ -3346,13 +3324,13 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               setOpenGroups(prev => prev.includes(key) ? prev : [...prev, key]);
               setTimeout(() => document.getElementById(`grupo-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
             };
-            const naVistaQuadro = vistaPlanner === 'quadro' && planSub !== 'manual';
+            const naVistaQuadro = vistaPlanner === 'quadro';
             const alternarVista = (
               <div role="group" aria-label="Forma de ver" className={`inline-flex p-0.5 rounded-[10px] border ${tc.borderStrong} ${theme === 'dark' ? 'bg-zinc-900' : 'bg-white'}`}>
-                {([['lista', 'Lista', List], ['quadro', 'Quadro', SquareKanban]] as const).map(([v, label, Icone]) => {
+                {([['lista', 'Lista', List], ['quadro', 'Kanban', SquareKanban]] as const).map(([v, label, Icone]) => {
                   const on = vistaPlanner === v;
                   return (
-                    <button key={v} type="button" aria-pressed={on} onClick={() => { setVistaPlanner(v); if (planSub === 'manual') setActiveTab('planejamento', 'analise'); }}
+                    <button key={v} type="button" aria-pressed={on} onClick={() => { setVistaPlanner(v); }}
                       className={`inline-flex items-center gap-1.5 px-3 py-[7px] rounded-lg text-[13px] font-medium transition-colors ${on ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
                       <Icone size={15} /> {label}
                     </button>
@@ -3360,19 +3338,29 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 })}
               </div>
             );
-            const totalQuadro = ETAPAS_QUADRO.reduce((a, e) => a + planCounts[e.id], 0);
+            const totalQuadro = cartoesFiltrados.reduce((n,c)=>n+c.itens.length,0);
+            const barraPlanejamento = (clienteId:string,ciclo:string,acao?:React.ReactNode) => {
+              const coluna = planSub === 'problemas' ? 'decupagem' : planSub;
+              const c = cartoesQuadro.find(item => item.clienteId === clienteId && item.ciclo === ciclo && item.coluna === coluna);
+              if (!c) return cicloBar(ciclo,acao);
+              return <div className="flex flex-wrap items-center gap-3 mt-4 mb-2">
+                <button type="button" className="flex-1 min-w-0" title="Abrir ciclo" onClick={()=>setCicloAberto({clienteId,ciclo,coluna})}>{cartaoCiclo(c)}</button>
+                {acao}
+              </div>
+            };
             const painelCiclo = cicloAberto && (() => {
-              const doCiclo = cartoesQuadro.filter(c => c.clienteId === cicloAberto.clienteId && c.ciclo === cicloAberto.ciclo);
+              const gruposCiclo = cartoesQuadro.filter(c => c.clienteId === cicloAberto.clienteId && c.ciclo === cicloAberto.ciclo);
+              const doCiclo = gruposCiclo.sort((a,b)=>Number(b.coluna===cicloAberto.coluna)-Number(a.coluna===cicloAberto.coluna));
               const nome = doCiclo[0]?.clienteNome || clientes.find(cl => cl.id === cicloAberto.clienteId)?.nome || 'Cliente';
               const total = doCiclo.reduce((a, c) => a + c.itens.length, 0);
               return (
                 <div className="fixed inset-0 z-[9000] flex justify-end bg-zinc-950/30 animate-in fade-in duration-200" onClick={(e) => { if (e.target === e.currentTarget) setCicloAberto(null); }}>
-                  <div className={`${tc.bgCard} w-full md:w-[780px] h-full shadow-2xl flex flex-col text-left animate-in slide-in-from-right duration-300`}>
+                  <div className={`${tc.bgCard} w-full max-w-[1120px] h-full shadow-2xl flex flex-col text-left animate-in slide-in-from-right duration-300`}>
                     <div className={`px-5 md:px-6 py-4 border-b ${tc.borderStrong} flex items-center gap-3 shrink-0`}>
-                      {clientInitial(nome)}
+                      {clientInitial(nome,cicloAberto.clienteId)}
                       <div className="flex-1 min-w-0">
-                        <h2 className="text-lg font-medium tracking-tight truncate">{nome} · {fmtCiclo(cicloAberto.ciclo)}</h2>
-                        <p className="text-[13px] text-zinc-500">{total ? `${qtd(total, 'tarefa', 'tarefas')} no Planner` : 'Este ciclo não tem mais tarefas no Planner.'}</p>
+                        <h2 className="text-lg font-medium tracking-tight break-words">{nome} · {fmtCiclo(cicloAberto.ciclo)}</h2>
+                        <p className="text-[13px] text-zinc-500">{total ? `${qtd(total, 'tarefa', 'tarefas')} em Criação` : 'Este ciclo não tem mais tarefas em Criação.'}</p>
                       </div>
                       <IconAction icon={X} label="Fechar" onClick={() => setCicloAberto(null)} />
                     </div>
@@ -3380,20 +3368,23 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                       {doCiclo.map(c => {
                         const s = PLAN_SUBS.find(x => x.id === c.coluna)!;
                         return (
-                          <section key={c.id}>
-                            <div className="flex items-center gap-2 mb-2">
+                          <details key={c.id} open={c.coluna === cicloAberto.coluna}>
+                            <summary className="cursor-pointer flex flex-wrap items-center gap-2 mb-2">
                               <span className={`w-2 h-2 rounded-full ${s.dot}`} />
+                              <ChevronDown size={15}/>
                               <h3 className="text-[13.5px] font-semibold">{s.label}</h3>
                               <span className="text-xs text-zinc-500">{c.itens.length}</span>
                               <span className="ml-auto flex items-center gap-1.5">
                                 {c.coluna === 'analise' && c.itens.some(m => m.status === 'analise_roteiro') && <IconAction icon={SendHorizontal} variant="soft" label="Enviar lote para o cliente" loading={loading} onClick={() => handleEnviarLoteRoteiroCliente(c.itens)} />}
                                 {c.coluna === 'aprovados' && <IconAction icon={Users} variant="soft" label="Delegar todos para o decupador" onClick={() => abrirDelegacaoDecupador(c)} />}
-                                <button type="button" onClick={() => verNaLista(c.coluna, c.clienteId)} className="text-[12.5px] font-medium text-brand hover:underline underline-offset-4 px-1">Ver na lista</button>
+                                <button type="button" onClick={() => verNaLista(c.coluna === 'decupagem' && c.itens.every(m=>m.status !== 'em_organizacao') ? 'problemas' : c.coluna, c.clienteId)} className="text-[12.5px] font-medium text-brand hover:underline underline-offset-4 px-1">Ver na lista</button>
                               </span>
-                            </div>
+                        </summary>
                             {taskHead()}
-                            {c.itens.map(m => taskRow({ m }))}
-                          </section>
+                        {c.itens.map(m => taskRow({ m, actions: c.coluna === 'manual'
+                          ? <IconAction icon={Send} label="Enviar para análise" onClick={() => enviarParaAnalise([m])}/>
+                          : ['fila','decupagem','aprovados','decupado'].includes(c.coluna) ? <IconAction icon={Link} label="Link do material decupado" onClick={() => abrirLinkMaterial(m)}/> : undefined }))}
+                      </details>
                         );
                       })}
                     </div>
@@ -3403,14 +3394,14 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             })();
 
             return (
-              <div className="max-w-7xl mx-auto text-left animate-in fade-in duration-300">
+              <div className="max-w-[1800px] mx-auto text-left animate-in fade-in duration-300">
                 {pageHeader({
-                  ...(naVistaQuadro
-                    ? { title: 'Quadro', icon: SquareKanban, iconCls: 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft', meta: `${qtd(totalQuadro, 'tarefa', 'tarefas')} · ${qtd(cartoesQuadro.length, 'ciclo', 'ciclos')}` }
-                    : { title: sub.label, icon: head.icon, iconCls: head.cls, meta: head.meta }),
-                  crumb: 'Planner',
+                  title: 'Planejamento de ciclos', icon: naVistaQuadro ? SquareKanban : head.icon, iconCls: head.cls,
+                  meta: naVistaQuadro ? qtd(totalQuadro,'roteiro','roteiros') : sub.label + ' · ' + head.meta,
+                  crumb: 'Criação',
                   actions: <>
                     {alternarVista}
+                    <button className={btnLine} onClick={() => {setVistaPlanner('lista');setActiveTab('planejamento','manual')}}>Novo ciclo</button>
                     <IconAction icon={RefreshCw} label="Sincronizar com o ClickUp" loading={syncing} onClick={syncWithClickUp} />
                     <button onClick={() => setIsImportModalOpen(true)} className={btnInk}><Download size={16} /> Importar do ClickUp</button>
                   </>,
@@ -3419,28 +3410,15 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
 
                 {/* QUADRO: todas as etapas lado a lado, um cartão por ciclo */}
                 {naVistaQuadro && filtrosQuadro}
-                {naVistaQuadro && filtroCiclo && (
+                {naVistaQuadro && (
                   <QuadroKanban
-                    key={`${filtroCliente}-${filtroCiclo}`}
-                    colunas={colunasQuadro.map(c => ({ ...c, contagem: undefined, vazio: 'Nenhum roteiro deste ciclo aqui' }))}
-                    cartoes={cartoesTarefa}
-                    renderCartao={cartaoTarefa}
-                    rotulo={(c) => `${c.m.titulo || 'Tarefa'}. Abrir tarefa`}
-                    aoSoltar={soltarTarefa}
-                    aoAbrir={(c) => openRoteiro(c.m)}
-                    colunaEmFoco={planSub}
-                    dark={theme === 'dark'}
-                  />
-                )}
-                {naVistaQuadro && !filtroCiclo && (
-                  <QuadroKanban
-                    key={filtroCliente || 'todos'}
-                    colunas={filtroCliente ? colunasQuadro.map(c => ({ ...c, contagem: undefined })) : colunasQuadro}
+                    key={filtroCliente + filtroCiclo}
+                    colunas={colunasQuadro}
                     cartoes={cartoesFiltrados}
                     renderCartao={cartaoCiclo}
                     rotulo={(c) => `${c.clienteNome}, ${fmtCiclo(c.ciclo)}, ${qtd(c.itens.length, ...unidadeDe(c.coluna))}. Abrir ciclo`}
                     aoSoltar={soltarCiclo}
-                    aoAbrir={(c) => setCicloAberto({ clienteId: c.clienteId, ciclo: c.ciclo })}
+                    aoAbrir={(c) => setCicloAberto({ clienteId: c.clienteId, ciclo: c.ciclo, coluna:c.coluna })}
                     colunaEmFoco={planSub}
                     dark={theme === 'dark'}
                   />
@@ -3453,7 +3431,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                     {Object.entries(groupedAnaliseRoteiro).map(([clienteId, group]) => clientGroup(`analise-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'roteiro', 'roteiros'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => (
                         <div key={`analise-ciclo-${cicloLabel}`}>
-                          {cicloBar(cicloLabel, data.itens.some((m: Material) => m.status === 'analise_roteiro') && <IconAction icon={SendHorizontal} variant="soft" label="Enviar lote para o cliente" loading={loading} onClick={() => handleEnviarLoteRoteiroCliente(data.itens)} />)}
+                          {barraPlanejamento(clienteId,cicloLabel, data.itens.some((m: Material) => m.status === 'analise_roteiro') && <IconAction icon={SendHorizontal} variant="soft" label="Enviar lote para o cliente" loading={loading} onClick={() => handleEnviarLoteRoteiroCliente(data.itens)} />)}
                           {taskHead()}
                           <Droppable droppableId={`analise___${clienteId}___${cicloLabel}`}>
                             {(provided) => (
@@ -3484,7 +3462,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                         const delegar = (ids: string[]) => { setDelegationType('planner'); setSelectedCicloDelegation({ clienteId, ciclo: cicloLabel, itens: data.itens, clienteNome: group.cliente.nome }); setSelectedItemsToDelegate(ids); setNewLinkBruto(data.itens.find((i: any) => i.link_bruto)?.link_bruto || ''); setDelegationDeadline(''); setDelegationDeadlineEditor(''); setDelegationDeadlineDesigner(''); setIsDelegateModalOpen(true); };
                         return (
                           <div key={`rot-ciclo-${cicloLabel}`}>
-                            {cicloBar(cicloLabel, <span className="flex items-center gap-1.5"><IconAction icon={Link} variant="soft" label="Link do material decupado para o ciclo todo" onClick={() => abrirLinkMaterial(data.itens)} /><IconAction icon={Users} variant="soft" label="Delegar todos para o decupador" onClick={() => delegar(data.itens.map((i: any) => i.id))} /></span>)}
+                            {barraPlanejamento(clienteId,cicloLabel, <span className="flex items-center gap-1.5"><IconAction icon={Users} variant="soft" label="Delegar todos para o decupador" onClick={() => delegar(data.itens.map((i: any) => i.id))} /></span>)}
                             {taskHead()}
                             <Droppable droppableId={`aprovado___${clienteId}___${cicloLabel}`}>
                               {(provided) => (
@@ -3493,9 +3471,9 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                                     <Draggable key={m.id} draggableId={m.id} index={idx}>
                                       {(dp, snapshot) => taskRow({
                                         m, drag: { provided: dp, snapshot },
-                                        status: statusChip('Aguardando decupagem', STATUS_INFO.aprovado.cls),
+                                        status: statusChip('Roteiro aprovado', STATUS_INFO.aprovado.cls),
                                         actions: <>
-                                          <IconAction icon={Link} variant="line" label="Link do material decupado" onClick={() => abrirLinkMaterial([m])} />
+                                          <IconAction icon={Link} variant="line" label="Link do material decupado" onClick={() => abrirLinkMaterial(m)} />
                                           <IconAction icon={UserPlus} variant="ink" label="Delegar para o decupador" onClick={() => delegar([m.id])} />
                                         </>,
                                       })}
@@ -3513,12 +3491,12 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 ))}
 
                 {/* EM DECUPAGEM */}
-                {!naVistaQuadro && planSub === 'decupagem' && (Object.keys(groupedEmDecupagem).length === 0 ? emptyState('Nenhuma tarefa com o decupador no momento.') : (
+                {!naVistaQuadro && (planSub === 'decupagem' || planSub === 'fila') && (Object.keys(groupedEmDecupagem).length === 0 ? emptyState('Nenhuma tarefa com o decupador no momento.') : (
                   <div className="space-y-4">
                     {Object.entries(groupedEmDecupagem).map(([clienteId, group]) => clientGroup(`emdec-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'tarefa', 'tarefas'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => (
                         <div key={`emdec-ciclo-${cicloLabel}`}>
-                          {cicloBar(cicloLabel)}
+                          {barraPlanejamento(clienteId,cicloLabel)}
                           {taskHead()}
                           {data.itens.map((m: Material) => taskRow({
                             m,
@@ -3527,7 +3505,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                               {m.link_bruto
                                 ? pastaBtn(m)
                                 : <IconAction icon={FolderOpen} variant="line" label="Pasta do material para o decupador" onClick={() => abrirPastaMaterial(m)} />}
-                              <IconAction icon={Link} variant="ink" label="Link do material decupado" onClick={() => abrirLinkMaterial([m])} />
+                              <IconAction icon={Link} variant="ink" label="Link do material decupado" onClick={() => abrirLinkMaterial(m)} />
                               {moreMenu(`dec-${m.id}`, [
                                 ...timelineItems(m),
                                 !!m.link_bruto && { icon: FolderOpen, label: 'Editar pasta do material', onClick: () => abrirPastaMaterial(m) },
@@ -3548,7 +3526,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                     {Object.entries(groupedProblemasDecupagem).map(([clienteId, group]) => clientGroup(`prob-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'tarefa', 'tarefas'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => (
                         <div key={`prob-ciclo-${cicloLabel}`}>
-                          {cicloBar(cicloLabel)}
+                          {barraPlanejamento(clienteId,cicloLabel)}
                           {taskHead()}
                           {data.itens.map((m: Material) => {
                             const author = getAuthorInfo(m.feedback);
@@ -3559,7 +3537,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                                 <IconAction icon={CheckCircle2} variant="ink" label="Resolver problema" onClick={() => openResolveModal(m)} />
                                 {moreMenu(`prob-${m.id}`, [
                                   ...timelineItems(m),
-                                  { icon: Link, label: 'Link do material decupado', onClick: () => abrirLinkMaterial([m]) },
+                                  { icon: Link, label: 'Link do material decupado', onClick: () => abrirLinkMaterial(m) },
                                   { icon: Archive, label: 'Arquivar tarefa', disabled: actionLoading === m.id, onClick: () => openConfirm('Arquivar tarefa', 'Deseja arquivar esta tarefa?', async () => { setActionLoading(m.id); await supabase.from('materiais').update({ status: 'concluido' }).eq('id', m.id); loadData(); setActionLoading(null); }, 'warning') },
                                 ])}
                               </>,
@@ -3585,7 +3563,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                     {Object.entries(groupedProducao).map(([clienteId, group]) => clientGroup(`prod-${clienteId}`, group.cliente.nome, qtd(countItens(group), 'tarefa', 'tarefas'), (
                       Object.entries(group.ciclos).map(([cicloLabel, data]: [string, any]) => (
                         <div key={`prod-ciclo-${cicloLabel}`}>
-                          {cicloBar(cicloLabel, <IconAction icon={Users} variant="soft" label="Delegar todos para editor e designer" onClick={() => { setDelegationType('editor'); setSelectedCicloDelegation({ clienteId, ciclo: cicloLabel, itens: data.itens, clienteNome: group.cliente.nome }); setSelectedItemsToDelegate(data.itens.map((i: any) => i.id)); setDelegationDeadline(''); setDelegationDeadlineEditor(''); setDelegationDeadlineDesigner(''); setIsDelegateModalOpen(true); }} />)}
+                          {barraPlanejamento(clienteId,cicloLabel, <IconAction icon={Users} variant="soft" label="Delegar todos para editor e designer" onClick={() => { setDelegationType('editor'); setSelectedCicloDelegation({ clienteId, ciclo: cicloLabel, itens: data.itens, clienteNome: group.cliente.nome }); setSelectedItemsToDelegate(data.itens.map((i: any) => i.id)); setDelegationDeadline(''); setDelegationDeadlineEditor(''); setDelegationDeadlineDesigner(''); setIsDelegateModalOpen(true); }} />)}
                           {taskHead()}
                           {data.itens.map((m: Material) => taskRow({
                             m,
@@ -3594,7 +3572,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                               {pastaBtn(m)}
                               {moreMenu(`prod-${m.id}`, [
                                 ...timelineItems(m),
-                                { icon: Link, label: m.link_organizado ? 'Editar link do material' : 'Link do material decupado', onClick: () => abrirLinkMaterial([m]) },
+                                { icon: Link, label: m.link_organizado ? 'Editar link do material' : 'Link do material decupado', onClick: () => abrirLinkMaterial(m) },
                                 { icon: RotateCcw, label: 'Devolver ao decupador', onClick: () => openResolveModal(m, 'planner') },
                               ])}
                             </>,
@@ -3606,8 +3584,13 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 ))}
 
                 {/* CRIAÇÃO MANUAL */}
-                {planSub === 'manual' && (
+                {!naVistaQuadro && planSub === 'manual' && (
                   <div className={`${tc.bgCard} border ${tc.borderStrong} rounded-2xl p-5 md:p-6 space-y-6`}>
+                    <ModelosCiclo key={versaoModelo} itens={loteItens} aplicar={setLoteItens} />
+                    {cartoesQuadro.filter(c=>c.coluna==='manual').map(c=><div key={c.id} className="flex flex-wrap gap-3 items-center">
+                      <button className="text-left flex-1" onClick={()=>setCicloAberto(c)}>{cartaoCiclo(c)}</button>
+                      <button className={btnLine} onClick={()=>enviarParaAnalise(c.itens)}>Enviar para análise</button>
+                    </div>)}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="space-y-1.5"><label className="text-[13px] font-medium text-zinc-600 dark:text-zinc-300">Cliente</label><select className={`w-full px-3 py-2.5 ${tc.bgCard} border ${tc.borderStrong} rounded-[10px] outline-none text-sm focus:border-brand`} value={loteForm.cliente_id} onChange={e => setLoteForm({ ...loteForm, cliente_id: e.target.value })} required><option value="">Selecionar...</option>{clientes.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</select></div>
                       <div className="space-y-1.5"><label className="text-[13px] font-medium text-zinc-600 dark:text-zinc-300">Ciclo</label><input type="number" min="1" max="12" className={`w-full px-3 py-2.5 ${tc.bgCard} border ${tc.borderStrong} rounded-[10px] outline-none text-sm focus:border-brand`} value={loteForm.ciclo} onChange={e => setLoteForm({ ...loteForm, ciclo: e.target.value })} required /></div>
@@ -3625,8 +3608,9 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                         </div>
                       ))}
                     </div>
-                    <div className="flex justify-end pt-2">
-                      <button onClick={criarLoteProducao} disabled={loading} className={btnInk}>{loading ? <><Loader2 size={16} className="animate-spin" /> Processando...</> : <><Send size={16} /> Salvar e enviar para análise</>}</button>
+                    <div className="flex flex-wrap gap-2 justify-end pt-2">
+                      <button className={btnLine} disabled={loading} onClick={()=>criarLoteProducao(true)}>Salvar em Para produzir</button>
+                      <button onClick={()=>criarLoteProducao()} disabled={loading} className={btnInk}>{loading ? <><Loader2 size={16} className="animate-spin" /> Processando...</> : <><Send size={16} /> Salvar e enviar para análise</>}</button>
                     </div>
                   </div>
                 )}
@@ -3771,9 +3755,13 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                             </span>
                           ),
                           status: statusChip('Pronto para postar', STATUS_INFO.aprovado.cls),
-                          below: (m.link_drive || m.link_capa) ? undefined : (
-                            <p className="text-xs text-zinc-500">Entregue e aprovado por fora da plataforma: não há link do vídeo/capa no sistema.</p>
-                          ),
+                          below: <div className="text-xs text-zinc-500 break-words">
+                            <p>Envolvidos · {Array.from(new Set([...responsaveisDe(m).map(id=>membros.find(p=>p.id===id)?.nome),...(participantes[m.id] || [])].filter(Boolean))).join(', ') || 'Sem registro'}</p>
+                            <p>Último prazo · {m.data_limite ? fmtDate(m.data_limite) : 'Sem registro geral'}</p>
+                            {!m.data_limite && m.data_limite_editor && <p>Editor · {fmtDate(m.data_limite_editor)}</p>}
+                            {!m.data_limite && m.data_limite_designer && <p>Designer · {fmtDate(m.data_limite_designer)}</p>}
+                            {!m.link_drive && !m.link_capa && <p>Entregue e aprovado por fora da plataforma.</p>}
+                          </div>,
                           actions: <>
                             <IconAction icon={Archive} variant="ink" label="Marcar como postado e arquivar" loading={actionLoading === m.id} onClick={() => openConfirm('Arquivar e finalizar', 'Deseja marcar como postado e arquivar?', async () => { setActionLoading(m.id); await supabase.from('materiais').update({ status: 'concluido' }).eq('id', m.id); loadData(); setActionLoading(null); }, 'warning')} />
                             {moreMenu(`ok-${m.id}`, [
@@ -3795,40 +3783,29 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             <div className="max-w-7xl mx-auto space-y-5 text-left animate-in fade-in duration-300">
               {pageHeader({
                 title: showArchived ? 'Arquivo' : 'Início', icon: showArchived ? Archive : Home,
-                meta: `${qtd(Object.keys(groupedVisaoGeral).length, 'cliente', 'clientes')} ${showArchived ? 'com materiais arquivados' : 'ativos'}`,
+                meta: `${qtd(Object.keys(groupedVisaoGeral).length, 'cliente', 'clientes')} ${showArchived ? 'com materiais arquivados' : Object.keys(groupedVisaoGeral).length === 1 ? 'ativo' : 'ativos'}`,
               })}
 
               {!showArchived && <AgendaSemanal theme={theme} />}
 
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4">
-                {[
-                  { label: 'Pendentes', val: metrics.pendentes, icon: Clock, cls: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400', go: () => filtrarInicio('pendentes'), dica: 'Ver o que está pendente com o cliente' },
-                  { label: 'Ajustes', val: metrics.ajustes, icon: MessageSquare, cls: 'bg-orange-50 text-orange-600 dark:bg-orange-900/20 dark:text-orange-400', go: () => irParaPaginaEtapa('ajustes'), dica: 'Ver os pedidos de ajuste' },
-                  { label: 'Aprovados', val: metrics.aprovados, icon: CheckCircle, cls: 'bg-green-50 text-green-600 dark:bg-green-900/20 dark:text-green-400', go: () => filtrarInicio('aprovados'), dica: 'Ver os itens aprovados' },
-                  { label: 'Eficiência', val: `${metrics.eficiencia}%`, icon: TrendingUp, cls: 'bg-brand-soft text-brand', go: () => setActiveTab('relatorios'), dica: 'Abrir relatórios' },
-                ].map((m, i) => (
-                  <button key={i} type="button" onClick={m.go} title={m.dica} className={`group/card ${tc.bgCard} px-3.5 py-2.5 rounded-xl border ${tc.borderStrong} flex items-center gap-2.5 text-left transition-colors hover:border-brand/50 ${theme === 'dark' ? 'hover:bg-zinc-800/60' : 'hover:bg-zinc-50'}`}>
-                    <span className={`w-7 h-7 rounded-lg inline-flex items-center justify-center shrink-0 ${m.cls}`}><m.icon size={15} /></span>
-                    <span className="text-[13px] text-zinc-500">{m.label}</span>
-                    <span className="ml-auto text-lg font-semibold leading-none">{m.val}</span>
-                    <ChevronRight size={15} className="-mr-1 text-zinc-300 group-hover/card:text-brand transition-colors shrink-0" />
-                  </button>
-                ))}
-              </div>
+              {!showArchived && <div className={`flex flex-wrap items-center gap-2 justify-between rounded-xl border p-2 ${tc.bgCard} ${tc.borderStrong}`}>
+                {PIPELINE.map(p => <button key={p.key} type="button" onClick={()=>abrirContagem(p.key)} className="flex items-center gap-2 text-xs px-2 py-1 hover:underline">
+                  <span className={`size-2 rounded-full ${p.dot}`}/>{p.label}<strong>{totaisInicio[p.key]}</strong>
+                </button>)}
+              </div>}
 
               <div className="space-y-4">
                 {showArchived && <StorageWidget materiais={materiais} theme={theme} />}
 
                 {/* FILTROS RÁPIDOS + BUSCA */}
                 <div id="lista-inicio" className="flex flex-col md:flex-row md:items-center gap-3 scroll-mt-24">
-                  <h2 className="text-lg font-semibold">{showArchived ? 'Concluídas' : 'Visão geral'}</h2>
+                  <h2 className="text-lg font-semibold">{showArchived ? 'Arquivados' : 'Visão geral'}</h2>
                   {!showArchived && filtroEtapa && (
                     <span className="inline-flex items-center gap-1.5 self-start md:self-auto h-7 pl-2.5 pr-1 rounded-full text-[12.5px] font-medium bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft">
                       {filtroEtapa.label}{filtroEtapa.clienteId ? ` · ${clientes.find(c => c.id === filtroEtapa.clienteId)?.nome || 'cliente'}` : ''}
                       <button type="button" onClick={() => setFiltroEtapa(null)} title="Mostrar tudo de novo" aria-label="Limpar filtro" className="w-5 h-5 inline-flex items-center justify-center rounded-full hover:bg-brand/15"><X size={13} /></button>
                     </span>
                   )}
-                  {/* Filtros por prazo, como no Pautta. "Concluídas" mostra os materiais arquivados/finalizados. */}
                   <div className={`flex gap-0.5 p-1 rounded-xl overflow-x-auto no-scrollbar md:ml-auto ${theme === 'dark' ? 'bg-zinc-800' : 'bg-zinc-100'}`}>
                     {[
                       { id: 'todos', label: 'Todos', icon: List },
@@ -3836,12 +3813,13 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                       { id: 'atrasadas', label: 'Atrasadas', icon: Flame },
                       { id: 'futuras', label: 'Futuras', icon: Clock },
                       { id: 'concluidas', label: 'Concluídas', icon: CheckCircle2 },
+                      { id: 'arquivados', label: 'Arquivados', icon: Archive },
                     ].map(f => {
-                      const on = f.id === 'concluidas' ? showArchived : (!showArchived && activeFilter === f.id);
+                      const on = f.id === 'arquivados' ? showArchived : (!showArchived && activeFilter === f.id);
                       return (
                         <button key={f.id} type="button" aria-pressed={on}
-                          title={f.id === 'concluidas' ? 'Materiais arquivados / finalizados' : undefined}
-                          onClick={() => { if (f.id === 'concluidas') { setShowArchived(true); setActiveFilter('todos'); } else { setShowArchived(false); setActiveFilter(f.id); if (f.id === 'todos') setFiltroEtapa(null); } }}
+                          title={f.id === 'arquivados' ? 'Materiais arquivados / finalizados' : undefined}
+                          onClick={() => { if (f.id === 'arquivados') { setShowArchived(true); setActiveFilter('todos'); } else { setShowArchived(false); setActiveFilter(f.id); if (f.id === 'todos' || f.id === 'concluidas') setFiltroEtapa(null); } }}
                           className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] font-medium shrink-0 transition-colors ${on ? `${tc.bgCard} text-brand shadow-sm` : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
                           <f.icon size={14} />{f.label}
                         </button>
@@ -3860,7 +3838,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                           <div className={`w-full flex flex-col lg:flex-row lg:items-center gap-1.5 lg:gap-4 px-5 py-3.5 ${theme === 'dark' ? 'hover:bg-zinc-800/60' : 'hover:bg-zinc-50'} cursor-pointer transition-colors`} onClick={() => toggleClient(`geral-${clienteId}`)}>
                             <div className="flex items-center flex-1 min-w-0">
                               <ChevronRight className={`shrink-0 text-zinc-400 transition-transform ${expandedClients.includes(`geral-${clienteId}`) ? 'rotate-90' : ''}`} size={18} />
-                              <span className="mx-2.5 shrink-0">{clientInitial(group.cliente?.nome)}</span>
+                              <span className="mx-2.5 shrink-0">{clientInitial(group.cliente?.nome, clienteId)}</span>
                               <span className="text-[15px] font-semibold truncate">{group.cliente?.nome}</span>
                             </div>
                             {pipelineCols(contagem, clienteId)}
@@ -3877,7 +3855,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                                         <ChevronRight size={16} className={`${textSecundario} transition-transform ${expandedCiclos.includes(`${clienteId}-${cicloLabel}`) ? 'rotate-90' : ''}`} />
                                         <Calendar size={16} className="text-blue-500 shrink-0" />
                                         <span className={`text-[12px] font-semibold   truncate ${theme === 'dark' ? 'text-zinc-300' : 'text-zinc-600'}`}>{fmtCiclo(cicloLabel)}</span>
-                                        <span className={`text-[11px] font-semibold  shrink-0 px-1 ${textSecundario}`}>{data.aprovados}/{data.total} ok</span>
+                                        <span className={`text-[11px] font-semibold  shrink-0 px-1 ${textSecundario}`}>{data.aprovados}/{data.total}</span>
 
                                         {pipelineInline(contagemCiclo, 'ml-2')}
                                       </div>
@@ -3919,7 +3897,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                                                       ? <IconAction icon={CheckCircle2} variant="ink" label="Aprovar" loading={actionLoading === m.id} onClick={() => handleCheckAndAprovar(m)} />
                                                       : m.status === 'ajustes'
                                                         ? <IconAction icon={AlertCircle} variant="ink" label="Resolver ajuste / devolver" onClick={() => openResolveModal(m, 'planner')} />
-                                                        : m.status === 'analise_roteiro'
+                                                        : m.status === 'analise_roteiro' && !emProducaoInicial(m)
                                                           ? <IconAction icon={Send} variant="ink" label="Enviar roteiro para o cliente" loading={actionLoading === m.id} onClick={() => handleEnviarRoteiroCliente(m)} />
                                                           : null;
                                                   return taskRow({
@@ -3932,7 +3910,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                                                         !!m.link_drive && { icon: FileVideo, label: 'Ver vídeo', onClick: () => setPreviewUrl(m.link_drive || null) },
                                                         !!m.link_capa && { icon: ImageIcon, label: 'Ver capa', onClick: () => setPreviewUrl(m.link_capa || null) },
                                                         { icon: Activity, label: 'Visualizações do cliente', onClick: () => abrirLogsDoMaterial(m.id, m.titulo) },
-                                                        { icon: Link, label: m.link_organizado ? 'Editar link do material' : 'Link do material decupado', onClick: () => abrirLinkMaterial([m]) },
+                                                        { icon: Link, label: m.link_organizado ? 'Editar link do material' : 'Link do material decupado', onClick: () => abrirLinkMaterial(m) },
                                                         !m.feedback_admin && { icon: Edit3, label: 'Adicionar instrução', onClick: editarInstrucao },
                                                         (m.status === 'organizado' || m.status === 'em_edicao') && { icon: RotateCcw, label: 'Devolver ao decupador', onClick: () => openResolveModal(m, 'planner') },
                                                         m.status !== 'concluido' && { icon: Archive, label: 'Arquivar', disabled: actionLoading === m.id, onClick: () => handleUpdateStatus(m.id, 'concluido') },
@@ -4811,9 +4789,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             <div className="flex justify-between items-center"><h3 className="text-xl md:text-2xl font-semibold ">{linkModo === 'material' ? 'Link' : 'Pasta do material'}</h3><button onClick={() => setIsLinkBrutoModalOpen(false)} className={`p-2 ${tc.bgHover} rounded-full`}><X size={20} /></button></div>
             <div className="space-y-4">
               <p className={`${tc.textMuted} text-sm font-medium`}>{linkModo === 'material'
-                ? (linkAlvos.length > 1
-                  ? `Cole o link do material já decupado. O mesmo link vai para as ${linkAlvos.length} tarefas, e as que ainda não foram decupadas vão para Material decupado.`
-                  : (ANTES_DO_DECUPADO.includes(selectedMaterial.status) || filaRoteirosAprovados.some(x => x.id === selectedMaterial.id))
+                ? ((ANTES_DO_DECUPADO.includes(selectedMaterial.status) || filaRoteirosAprovados.some(x => x.id === selectedMaterial.id))
                     ? 'Cole o link do material já decupado. A tarefa vai para Material decupado, como se você fosse o decupador.'
                     : 'Cole o link do material já decupado desta tarefa.')
                 : 'Pasta com o material gravado. É onde o decupador pega o material para trabalhar.'}</p>
@@ -4825,7 +4801,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               </div>
             </div>
             <button onClick={linkModo === 'material' ? salvarLinkMaterial : handleUpdateLinkBruto} disabled={loading || !newLinkBruto.trim()} className="w-full py-4 bg-brand text-white rounded-2xl font-semibold text-[12px]  hover:brightness-90 flex items-center justify-center gap-2 disabled:opacity-50 transition-colors">
-              {loading ? <Loader2 size={16} className="animate-spin" /> : null} {linkModo === 'material' && linkAlvos.some(m => ANTES_DO_DECUPADO.includes(m.status) || filaRoteirosAprovados.some(x => x.id === m.id)) ? 'Salvar e marcar como decupado' : 'Salvar link'}
+              {loading ? <Loader2 size={16} className="animate-spin" /> : null} {linkModo === 'material' && (ANTES_DO_DECUPADO.includes(selectedMaterial.status) || filaRoteirosAprovados.some(x => x.id === selectedMaterial.id)) ? 'Salvar e marcar como decupado' : 'Salvar link'}
             </button>
           </div>
         </div>
@@ -5030,7 +5006,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                     <>
                       <div className="flex items-center gap-2 mt-6 mb-2.5">
                         <span className="text-[15px] font-semibold">Materiais e anexos</span>
-                        <button type="button" onClick={() => abrirLinkMaterial([m])} className={`ml-auto ${btnLine} !py-1.5 !px-3 !text-xs`}>
+                        <button type="button" onClick={() => abrirLinkMaterial(m)} className={`ml-auto ${btnLine} !py-1.5 !px-3 !text-xs`}>
                           <Link size={13} /> {m.link_organizado ? 'Editar link' : 'Adicionar link'}
                         </button>
                       </div>

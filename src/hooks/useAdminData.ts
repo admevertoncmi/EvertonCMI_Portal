@@ -8,6 +8,7 @@ import { FileText, Folder, PenTool, Search, Clock, MessageSquare, CheckCircle2 }
 
 // Adaptação dos types para uso no hook
 import type { Cliente, Material, EquipeMember } from '@/components/AdminDashboard'
+import { emProducaoInicial } from '../lib/ciclos'
 import { prontoParaPostar } from '@/lib/status-material'
 
 interface MembroComNome extends EquipeMember { nome?: string; telegram_thread_id?: string; }
@@ -123,7 +124,7 @@ export function useAdminData(initialMaterials: Material[], initialClientes: Clie
      return { name: gargaloName, count: max };
   }, [pipeline]);
 
-  const filaAnaliseRoteiro = useMemo(() => materiais.filter(m => m.status === 'analise_roteiro' || m.status === 'roteiro_pendente'), [materiais]);
+  const filaAnaliseRoteiro = useMemo(() => materiais.filter(m => (m.status === 'analise_roteiro' && !emProducaoInicial(m)) || m.status === 'roteiro_pendente'), [materiais]);
   const filaRoteirosAprovados = useMemo(() => materiais.filter(m => (m.status === 'aprovado' || m.status === 'roteiro_aprovado') && !m.planner_id && !(m.link_drive || m.link_capa) && !prontoParaPostar(m)), [materiais]);
   const filaEmDecupagem = useMemo(() => materiais.filter(m => m.status === 'planejamento' || m.status === 'em_organizacao'), [materiais]);
   const filaProblemasDecupagem = useMemo(() => materiais.filter(m => m.status === 'faltando_material' || m.status === 'verificar_material'), [materiais]);
