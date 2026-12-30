@@ -433,7 +433,7 @@ export function QuadroKanban<T extends CartaoBase>({ colunas, cartoes, renderCar
     <div
       ref={raizRef}
       onPointerDown={aoApertar}
-      className="flex gap-3 overflow-x-auto snap-x snap-mandatory no-scrollbar pb-2 -mx-4 px-4 scroll-px-4 md:mx-0 md:px-0 md:scroll-px-0 xl:grid xl:grid-cols-6 xl:overflow-visible xl:items-stretch"
+      className={`flex gap-3 overflow-x-auto snap-x snap-mandatory pb-2 -mx-4 px-4 scroll-px-4 md:mx-0 md:px-0 md:scroll-px-0 xl:grid xl:items-stretch ${colunas.length === 7 ? 'xl:grid-cols-[repeat(7,minmax(210px,1fr))]' : 'no-scrollbar xl:grid-cols-6 xl:overflow-visible'}`}
     >
       {colunas.map(col => {
         const itens = cartoes.filter(c => c.coluna === col.id)

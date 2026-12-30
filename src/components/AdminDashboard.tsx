@@ -17,6 +17,7 @@ import { QuadroKanban, type DecisaoQuadro } from '@/components/kanban/QuadroKanb
 import { prontoParaPostar } from '@/lib/status-material'
 import { ModelosCiclo } from './ModelosCiclo'
 import { emProducaoInicial, prazoDelegado, filtrarCiclos, semMarcador } from '../lib/ciclos'
+import { colunaEdicao, moverEdicao } from '../lib/edicao'
 import { getDriveFolderFiles, getDriveFolderItems } from '@/actions/google'
 import { AnexadorInstrucao, ListaAnexos } from '@/components/AnexosInstrucao'
 import { separarAnexos, textoComAnexos, type AnexoInstrucao } from '@/lib/anexos-instrucao'
@@ -4236,12 +4237,57 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
           })()}
           {/* ABA: CORES DO TEMA (seletor universal de cores) */}
           {/* ABA: EDIÇÃO (por enquanto só a aba; o conteúdo ainda vai ser definido) */}
-          {activeTab === 'edicao' && (
-            <div className="max-w-7xl mx-auto text-left animate-in fade-in duration-300">
-              {pageHeader({ title: 'Edição', icon: Clapperboard, meta: 'Em breve' })}
-              {emptyState('Esta área ainda está sendo preparada.')}
-            </div>
-          )}
+          {activeTab === 'edicao' && (() => {
+            const colunas = [
+              { id: 'organizado', titulo: 'Para produzir', cor: 'bg-zinc-400' },
+              { id: 'em_edicao', titulo: 'Em edição', cor: 'bg-blue-500' },
+              { id: 'revisao', titulo: 'Para Aprovação', cor: 'bg-violet-500' },
+              { id: 'pendente', titulo: 'Portal do cliente', cor: 'bg-amber-500' },
+              { id: 'aprovado', titulo: 'Aprovado', cor: 'bg-emerald-500' },
+              { id: 'stand_by', titulo: 'Stand By', cor: 'bg-orange-500' },
+              { id: 'concluido', titulo: 'Postado', cor: 'bg-teal-500' },
+            ];
+            const cartoes = materiais.flatMap(m => {
+              const coluna = colunaEdicao(m);
+              return coluna ? [{ id: m.id, coluna, m }] : [];
+            });
+            return (
+              <div className="min-w-0 text-left animate-in fade-in duration-300">
+                {pageHeader({ title: 'Edição', icon: Clapperboard, meta: cartoes.length === 1 ? '1 material' : `${cartoes.length} materiais` })}
+                <QuadroKanban
+                  colunas={colunas}
+                  cartoes={cartoes}
+                  dark={theme === 'dark'}
+                  rotulo={({ m }) => m.titulo}
+                  aoAbrir={({ m }) => openRoteiro(m)}
+                  aoSoltar={({ m }, para) => {
+                    const patch = moverEdicao(m, para);
+                    if (patch.status === 'pendente' && !m.link_drive && !m.link_capa)
+                      return { voltar: true, aviso: 'Adicione o link do material antes de enviar ao portal.' };
+                    const salvar = async () => { await atualizarCamposTarefa(m, patch); };
+                    if (patch.status && ['pendente', 'aprovado', 'concluido'].includes(para)) {
+                      const destino = colunas.find(c => c.id === para)?.titulo;
+                      return { voltar: true, depois: () => openConfirm('Alterar etapa', `Mover “${m.titulo}” para ${destino}?`, salvar, 'warning') };
+                    }
+                    return { mover: () => { void salvar(); } };
+                  }}
+                  renderCartao={({ m, coluna }) => (
+                    <div className={`space-y-2 rounded-xl border p-3 shadow-sm ${theme === 'dark' ? 'border-zinc-700 bg-zinc-900' : 'border-zinc-200 bg-white'}`}>
+                      <div className="truncate text-xs font-medium text-zinc-500 dark:text-zinc-400">
+                        {m.cliente?.nome || 'Sem cliente'}{m.ciclo && ` · Ciclo ${m.ciclo}`}
+                      </div>
+                      <div className="break-words text-sm font-semibold">{m.titulo}</div>
+                      {m.status === 'ajustes' && statusChip('Ajustes', STATUS_INFO.ajustes.cls)}
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        {campoResponsaveis(m)}
+                        {campoEntrega(m, coluna === 'stand_by')}
+                      </div>
+                    </div>
+                  )}
+                />
+              </div>
+            );
+          })()}
 
           {activeTab === 'cores-tema' && (() => {
             const same = (a: BrandColors, b: BrandColors) => a.soft.toLowerCase() === b.soft.toLowerCase() && a.brand.toLowerCase() === b.brand.toLowerCase() && a.ink.toLowerCase() === b.ink.toLowerCase();
