@@ -156,6 +156,16 @@ const getRawVideoUrl = (url: string) => {
 }
 
 type PlanSub = 'analise' | 'aprovados' | 'decupagem' | 'problemas' | 'decupado' | 'manual' | 'fila'
+const EDICAO = [
+  { id: 'organizado', label: 'Para produzir', dot: 'bg-zinc-400' },
+  { id: 'em_edicao', label: 'Em edição', dot: 'bg-blue-500' },
+  { id: 'revisao', label: 'Para Aprovação', dot: 'bg-violet-500' },
+  { id: 'pendente', label: 'Portal do cliente', dot: 'bg-amber-500' },
+  { id: 'aprovado', label: 'Aprovado', dot: 'bg-emerald-500' },
+  { id: 'stand_by', label: 'Stand By', dot: 'bg-orange-500' },
+  { id: 'concluido', label: 'Postado', dot: 'bg-teal-500' },
+];
+
 const PLAN_SUBS: { id: PlanSub; label: string; dot: string }[] = [
   { id: 'manual', label: 'Para produzir', dot: 'bg-zinc-400' },
   { id: 'analise', label: 'Roteiros em análise', dot: 'bg-pink-500' },
@@ -434,6 +444,17 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const [membroBusca, setMembroBusca] = useState('');
   const [activeTab, setActiveTabState] = useState<'geral' | 'planejamento' | 'cadastro-clientes' | 'equipe' | 'solicitacao-ajustes' | 'materiais-aprovacao' | 'materiais-aprovados' | 'relatorios' | 'cores-tema' | 'chat-equipe' | 'edicao'>('geral')
   // Subpáginas de Planejamento e Relatórios (cada etapa/bloco abre na sua própria página)
+  const [etapaEdicao, setEtapaEdicao] = useState('organizado')
+  const [vistaEdicao, setVistaEdicao] = useState<'lista' | 'quadro'>('lista')
+  const [novaSub, setNovaSub] = useState<{ cliente: string; ciclo: string } | null>(null)
+  useEffect(() => {
+    if (novaSub && vistaEdicao === 'lista') document.getElementById('nova-sub-edicao')?.scrollIntoView({ block: 'center' })
+  }, [novaSub?.cliente, vistaEdicao])
+  const [salvandoSub, setSalvandoSub] = useState(false)
+  const [filtroEdicao, setFiltroEdicao] = useState({ clienteId: '', ciclo: '' })
+  useEffect(() => {
+    try { if (localStorage.getItem('edicao-vista') === 'quadro') setVistaEdicao('quadro') } catch {}
+  }, [])
   const [planSub, setPlanSubState] = useState<PlanSub>('analise')
   const [relSub, setRelSubState] = useState<RelSub>('resumo')
   // Planner: ver as etapas em lista (uma por página) ou em quadro (todas lado a lado). A escolha fica guardada.
@@ -450,6 +471,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       const tab = params.get('tab');
       const sub = params.get('sub');
       if (tab) setActiveTabState(tab as any);
+      if (tab === 'edicao' && sub && EDICAO.some(e => e.id === sub)) setEtapaEdicao(sub);
       if (sub && tab === 'planejamento' && PLAN_SUBS.some(s => s.id === sub)) setPlanSubState(sub as PlanSub);
       if (sub && tab === 'relatorios' && REL_SUBS.some(s => s.id === sub)) setRelSubState(sub as RelSub);
     }
@@ -458,6 +480,8 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   const setActiveTab = (tab: any, sub?: string) => {
     startTransition(() => {
       setActiveTabState(tab);
+      if (tab === 'edicao' && sub) setEtapaEdicao(sub);
+      setNovaSub(null);
       setCicloAberto(null);
       if(tab === 'planejamento' && (sub === 'manual' || sub === 'problemas')) setVistaPlanner('lista');
       if (sub && tab === 'planejamento') setPlanSubState(sub as PlanSub);
@@ -494,7 +518,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
     window.addEventListener('scroll', aoRolar, true)
     return () => { window.removeEventListener('resize', fechar); window.removeEventListener('scroll', aoRolar, true) }
   }, [moreMenuOpen])
-  const [topMenuOpen, setTopMenuOpen] = useState<'planejamento' | 'config' | null>(null)
+  const [topMenuOpen, setTopMenuOpen] = useState<'planejamento' | 'edicao' | 'config' | null>(null)
   const [expandedCiclos, setExpandedCiclos] = useState<string[]>([])
   const [expandedFeedbacks, setExpandedFeedbacks] = useState<string[]>([]);
   const toggleFeedback = (id: string) => setExpandedFeedbacks(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
@@ -2768,7 +2792,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   // Linha de tarefa em colunas (Tarefa | Responsáveis | Status | Entrega | ações).
   // Um clique no card abre a tarefa; um clique no título edita o título ali mesmo.
   // Responsáveis, status e entrega são editáveis direto na linha.
-  const taskRow = ({ m, status, actions, below, drag, ignoreLate, lead }: { m: Material; status?: React.ReactNode; actions?: React.ReactNode; below?: React.ReactNode; drag?: { provided: any; snapshot: any }; ignoreLate?: boolean; lead?: React.ReactNode }) => (
+  const taskRow = ({ m, status, etapa, actions, below, drag, ignoreLate, lead }: { m: Material; status?: React.ReactNode; etapa?: React.ReactNode; actions?: React.ReactNode; below?: React.ReactNode; drag?: { provided: any; snapshot: any }; ignoreLate?: boolean; lead?: React.ReactNode }) => (
     <div
       key={m.id}
       ref={drag?.provided.innerRef}
@@ -2809,7 +2833,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
           </div>
         </div>
         <div className="flex items-center gap-2 md:justify-center"><span className="md:hidden text-xs text-zinc-400 w-24 shrink-0">Responsáveis</span>{campoResponsaveis(m)}</div>
-        <div className="flex items-center gap-2 md:block"><span className="md:hidden text-xs text-zinc-400 w-24">Status</span>{campoStatus(m, status)}</div>
+        <div className="flex items-center gap-2 md:block"><span className="md:hidden text-xs text-zinc-400 w-24">Status</span>{etapa ?? campoStatus(m, status)}</div>
         <div className="flex items-center gap-2 md:block"><span className="md:hidden text-xs text-zinc-400 w-24">Entrega</span>{campoEntrega(m, ignoreLate)}</div>
         <div className="flex items-center gap-1.5 md:justify-end" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>{actions}</div>
       </div>
@@ -2837,7 +2861,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
   };
 
   // Item da sidebar que abre subitens (Planejamento e Relatórios)
-  const navGroup = (id: 'planejamento' | 'relatorios', label: string, Icon: any, items: { id: string; label: string; dot?: string; icon?: any; count?: number; danger?: boolean; tab?: string }[], currentSub: string, totalCount?: number) => {
+  const navGroup = (id: 'edicao' | 'planejamento' | 'relatorios', label: string, Icon: any, items: { id: string; label: string; dot?: string; icon?: any; count?: number; danger?: boolean; tab?: string }[], currentSub: string, totalCount?: number) => {
     // um subitem pode apontar para outra aba (ex.: Visão geral dentro de Planejamento)
     const open = activeTab === id || items.some(it => it.tab === activeTab);
     if (isSidebarCollapsed) return navItem(id, label, Icon, totalCount, 'bg-brand-soft text-brand');
@@ -2959,7 +2983,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
       {opts.count ? <span className="ml-auto pl-3 text-[11px] px-1.5 py-px rounded-md font-semibold bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">{opts.count}</span> : null}
     </button>
   );
-  const topDropdown = (key: 'planejamento' | 'config', trigger: React.ReactNode, body: React.ReactNode, align: 'left' | 'right' = 'left') => (
+  const topDropdown = (key: 'planejamento' | 'edicao' | 'config', trigger: React.ReactNode, body: React.ReactNode, align: 'left' | 'right' = 'left') => (
     <div className="relative">
       <span onClick={() => setTopMenuOpen(topMenuOpen === key ? null : key)}>{trigger}</span>
       {topMenuOpen === key && (
@@ -2980,6 +3004,107 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             {it.icon ? <it.icon size={14} /> : it.dot ? <span className={`w-[7px] h-[7px] rounded-full ${it.dot}`} /> : null}
             {it.label}
             {it.count ? <span className={`text-[11px] px-1.5 rounded-md font-semibold ${on ? 'bg-white text-brand' : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'}`}>{it.count}</span> : null}
+          </button>
+        );
+      })}
+    </div>
+  );
+  const timelineItems = (m: Material): MoreItem[] => [
+    { icon: MessageSquare, label: 'Conversa com o cliente', onClick: () => setTimelineMaterial(m) },
+    { icon: List, label: 'Histórico da tarefa', onClick: () => abrirHistoricoDelegacao(m.id, m.titulo) },
+  ];
+  const pastaBtn = (m: Material) => m.link_organizado
+    ? <IconAction icon={ExternalLink} label="Abrir pasta decupada" onClick={() => openUrl(m.link_organizado!)} />
+    : m.link_bruto
+      ? <IconAction icon={ExternalLink} label="Abrir pasta do material" onClick={() => openUrl(m.link_bruto!)} />
+      : <IconAction icon={ExternalLink} label="Sem pasta" disabled />;
+
+  type CicloPainel = { id: string; coluna: string; clienteId: string; clienteNome: string; ciclo: string; itens: Material[] }
+  const porEtapa = useMemo(() => {
+    const grupos = new Map<string, Material[]>()
+    for (const m of materiais) {
+      const etapa = colunaEdicao(m)
+      if (!etapa) continue
+      if (!grupos.has(etapa)) grupos.set(etapa, [])
+      grupos.get(etapa)!.push(m)
+    }
+    return grupos
+  }, [materiais])
+  const etapasEdicao = EDICAO.map(e => ({ ...e, count: porEtapa.get(e.id)?.length || 0 }))
+  const totalEdicao = etapasEdicao.reduce((n, e) => n + e.count, 0)
+  const filtrarQuadro = <T extends CicloPainel,>(cartoesQuadro: T[], filtroQuadro: typeof filtroEdicao, setFiltroQuadro: typeof setFiltroEdicao) => {
+    const numCiclo = (l: string) => parseInt(l.replace(/\D/g, '')) || 0;
+    // Filtros preservam cartões por cliente, ciclo e etapa.
+    const clientesNoQuadro = Array.from(new Map(cartoesQuadro.map(c => [c.clienteId, c.clienteNome])).entries()).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
+    const filtroCliente = clientesNoQuadro.some(([id]) => id === filtroQuadro.clienteId) ? filtroQuadro.clienteId : '';
+    const ciclosDoCliente = Array.from(new Set(cartoesQuadro.filter(c => c.clienteId === filtroCliente).map(c => c.ciclo))).sort((a, b) => numCiclo(a) - numCiclo(b));
+    const filtroCiclo = !!filtroCliente && ciclosDoCliente.includes(filtroQuadro.ciclo) ? filtroQuadro.ciclo : '';
+    const cartoesFiltrados = filtrarCiclos(cartoesQuadro, filtroCliente, filtroCiclo);
+    const seletor = `h-9 pl-3 pr-8 rounded-[10px] border ${tc.borderStrong} ${tc.bgCard} text-[13px] outline-none focus:border-brand min-w-0`;
+    const filtrosQuadro = (
+      <div className="flex flex-wrap items-center gap-2 mb-4">
+        <select aria-label="Filtrar por cliente" className={`${seletor} flex-1 sm:flex-none sm:w-56`} value={filtroCliente}
+          onChange={(e) => setFiltroQuadro({ clienteId: e.target.value, ciclo: '' })}>
+          <option value="">Todos os clientes</option>
+          {clientesNoQuadro.map(([id, nome]) => <option key={id} value={id}>{nome}</option>)}
+        </select>
+        <select aria-label="Filtrar por ciclo" className={`${seletor} flex-1 sm:flex-none sm:w-44 disabled:opacity-50`} value={filtroCiclo} disabled={!filtroCliente}
+          onChange={(e) => setFiltroQuadro({ clienteId: filtroCliente, ciclo: e.target.value })}>
+          <option value="">{filtroCliente ? 'Todos os ciclos' : 'Escolha o cliente'}</option>
+          {ciclosDoCliente.map(c => <option key={c} value={c}>{fmtCiclo(c)}</option>)}
+        </select>
+        {filtroCliente && <button type="button" onClick={() => setFiltroQuadro({ clienteId: '', ciclo: '' })} className="text-[13px] font-medium text-brand hover:underline underline-offset-4 px-1">Limpar</button>}
+        <span className="w-full sm:w-auto sm:ml-auto text-[12.5px] text-zinc-500">
+          {qtd(cartoesFiltrados.length,'cartão','cartões')} · Abra um ciclo para ver as subtarefas
+        </span>
+      </div>
+    );
+    return { cartoesFiltrados, filtrosQuadro, filtroCliente, filtroCiclo }
+  }
+  const fmtDia = (d: string) => { const [, mm, dd] = d.slice(0, 10).split('-'); return `${dd}/${mm}/${d.slice(0,4)}`; };
+  const chipCartao = (txt: string, cls: string) => <span className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md ${cls}`}>{txt}</span>;
+
+  const cartaoCiclo = (c: CicloPainel) => {
+    const ids = Array.from(new Set(c.itens.flatMap(responsaveisDe)));
+    const pessoas = ids.map(id => membros.find(mb => mb.id === id)).filter(Boolean) as MembroComNome[];
+    const prazos = c.itens.map(m => m.data_limite ? String(m.data_limite).slice(0, 10) : '').filter(Boolean).sort();
+    const proximo = prazos[0];
+    const atrasado = !['stand_by', 'concluido', 'aprovado'].includes(c.coluna) && !!proximo && isDateLate(proximo);
+    const novas = c.itens.reduce((a, m) => a + (msgsNaoLidas[m.id] || 0), 0);
+    const problemas = c.itens.filter(m => ['faltando_material','verificar_material'].includes(m.status)).length;
+    return (
+      <div className={`${tc.bgCard} border ${tc.borderStrong} rounded-xl p-3 flex flex-col gap-2 text-left transition-[border-color,box-shadow] duration-150 hover:shadow-[0_4px_12px_rgba(12,16,32,0.08)] ${theme === 'dark' ? 'hover:border-zinc-500' : 'hover:border-zinc-300'} ${atrasado ? 'border-l-[3px] border-l-red-500' : ''}`}>
+        <div className="flex items-center gap-2 min-w-0">
+          {clientInitial(c.clienteNome, c.clienteId)}
+          <span className="font-semibold text-[15px] [overflow-wrap:anywhere]">{c.clienteNome} · {fmtCiclo(c.ciclo)}</span>
+        </div>
+        <div className="flex items-center gap-2">
+          {pessoas.length ? (
+            <div className="flex -space-x-1.5">
+              {pessoas.slice(0, 3).map(p => <Avatar key={p.id} pessoa={p} tamanho={22} className={`ring-2 ${theme === 'dark' ? 'ring-zinc-900' : 'ring-white'}`} />)}
+              {pessoas.length > 3 && <span className={`w-[22px] h-[22px] rounded-full text-[10px] font-semibold inline-flex items-center justify-center ring-2 ${theme === 'dark' ? 'bg-zinc-800 text-zinc-300 ring-zinc-900' : 'bg-zinc-100 text-zinc-600 ring-white'}`}>+{pessoas.length - 3}</span>}
+            </div>
+          ) : <span className="text-xs text-zinc-400">Sem responsável</span>}
+          <span className={`ml-auto text-xs whitespace-nowrap ${atrasado ? 'text-red-500 font-semibold' : 'text-zinc-500'}`} title={proximo ? (atrasado ? 'Prazo mais próximo, já passou' : 'Prazo mais próximo') : 'Sem prazo'}>
+            {proximo ? `${atrasado ? 'Atrasado · ' : ''}${fmtDia(proximo)}` : 'Sem prazo'}
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 text-sm"><ListTodo size={16}/>{qtd(c.itens.length,'subtarefa','subtarefas')}
+          {!!problemas && chipCartao(qtd(problemas,'pendência','pendências'),'bg-red-100 text-red-800')}
+          {!!novas && chipCartao(qtd(novas,'mensagem nova','mensagens novas'),'bg-brand-soft text-brand')}
+        </div>
+      </div>
+    );
+  };
+
+  const alternarVista = (vistaPlanner: typeof vistaEdicao, setVistaPlanner: (v: typeof vistaEdicao) => void) => (
+    <div role="group" aria-label="Forma de ver" className={`inline-flex p-0.5 rounded-[10px] border ${tc.borderStrong} ${theme === 'dark' ? 'bg-zinc-900' : 'bg-white'}`}>
+      {([['lista', 'Lista', List], ['quadro', 'Kanban', SquareKanban]] as const).map(([v, label, Icone]) => {
+        const on = vistaPlanner === v;
+        return (
+          <button key={v} type="button" aria-pressed={on} onClick={() => { setVistaPlanner(v); }}
+            className={`inline-flex items-center gap-1.5 px-3 py-[7px] rounded-lg text-[13px] font-medium transition-colors ${on ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
+            <Icone size={15} /> {label}
           </button>
         );
       })}
@@ -3078,7 +3203,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
           {!isSidebarCollapsed && <p className="px-2.5 text-[11px] font-semibold text-zinc-400 tracking-wider uppercase mb-2 mt-1">Fluxo de trabalho</p>}
           {navItem('geral', 'Início', Home)}
           {navGroup('planejamento', 'Criação', ListTodo, PLAN_SUBS.map(s => ({ ...s, count: planCounts[s.id], danger: s.id === 'problemas' })), planSub, totalPlanejamento)}
-          {navItem('edicao', 'Edição', Clapperboard)}
+          {navGroup('edicao', 'Edição', Clapperboard, etapasEdicao, etapaEdicao, totalEdicao)}
           {navItem('materiais-aprovacao', 'Aprovação interna', ClipboardCheck, filaMateriaisAprovacao.length, 'bg-brand-soft text-brand')}
           {navItem('materiais-aprovados', 'Prontos para postar', CheckCircle2, filaMateriaisAprovados.length, 'bg-green-50 text-green-600 dark:bg-green-900/30 dark:text-green-400')}
 
@@ -3144,7 +3269,15 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
             </button>,
             PLAN_SUBS.map(s => dropdownItem(s.label, () => setActiveTab('planejamento', s.id), { dot: s.dot, count: planCounts[s.id], on: activeTab === 'planejamento' && planSub === s.id }))
           )}
-          {topLink('edicao', 'Edição', Clapperboard)}
+          {topDropdown('edicao',
+            <button type="button" title="Edição" className={`inline-flex items-center gap-2 px-3 py-2 rounded-[10px] text-[13.5px] font-medium whitespace-nowrap transition-colors ${activeTab === 'edicao' ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : 'text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800'}`}>
+              <Clapperboard size={17} className={activeTab === 'edicao' ? '' : 'text-zinc-400'} />
+              <span className="hidden xl:inline">Edição</span>
+              {totalEdicao ? <span className={`text-[11px] px-1.5 py-px rounded-md font-semibold ${activeTab === 'edicao' ? 'bg-white text-brand' : 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300'}`}>{totalEdicao}</span> : null}
+              <ChevronDown size={14} className={`transition-transform ${topMenuOpen === 'edicao' ? 'rotate-180' : ''}`} />
+            </button>,
+            etapasEdicao.map(s => dropdownItem(s.label, () => setActiveTab('edicao', s.id), { dot: s.dot, count: s.count, on: activeTab === 'edicao' && etapaEdicao === s.id }))
+          )}
           {topLink('materiais-aprovacao', 'Aprovação interna', ClipboardCheck, filaMateriaisAprovacao.length, 'Aprovação')}
           {topLink('materiais-aprovados', 'Prontos para postar', CheckCircle2, filaMateriaisAprovados.length, 'Prontos')}
         </nav>
@@ -3180,16 +3313,6 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               manual: { icon: LayoutList, cls: 'bg-zinc-100 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300', meta: `${loteItens.length} ${loteItens.length === 1 ? 'item' : 'itens'}` },
             };
             const head = planIcons[planSub];
-            const timelineItems = (m: Material): MoreItem[] => [
-              { icon: MessageSquare, label: 'Conversa com o cliente', onClick: () => setTimelineMaterial(m) },
-              { icon: List, label: 'Histórico da tarefa', onClick: () => abrirHistoricoDelegacao(m.id, m.titulo) },
-            ];
-            const pastaBtn = (m: Material) => m.link_organizado
-              ? <IconAction icon={ExternalLink} label="Abrir pasta decupada" onClick={() => openUrl(m.link_organizado!)} />
-              : m.link_bruto
-                ? <IconAction icon={ExternalLink} label="Abrir pasta do material" onClick={() => openUrl(m.link_bruto!)} />
-                : <IconAction icon={ExternalLink} label="Sem pasta" disabled />;
-
             // ===== Quadro (Kanban): um cartão por ciclo de cliente em cada etapa =====
             type CartaoCiclo = { id: string; coluna: PlanSub; clienteId: string; clienteNome: string; ciclo: string; itens: Material[] };
             const ETAPAS_QUADRO: { id: PlanSub; grupos: Record<string, any>; vazio: string }[] = [
@@ -3211,42 +3334,6 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               return { id: e.id, titulo: s.label, cor: s.dot, vazio: e.vazio };
             });
             const unidadeDe = (col: PlanSub): [string, string] => col === 'analise' || col === 'aprovados' ? ['roteiro', 'roteiros'] : ['tarefa', 'tarefas'];
-            const fmtDia = (d: string) => { const [, mm, dd] = d.slice(0, 10).split('-'); return `${dd}/${mm}/${d.slice(0,4)}`; };
-            const chipCartao = (txt: string, cls: string) => <span className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-md ${cls}`}>{txt}</span>;
-
-            const cartaoCiclo = (c: CartaoCiclo) => {
-              const ids = Array.from(new Set(c.itens.flatMap(responsaveisDe)));
-              const pessoas = ids.map(id => membros.find(mb => mb.id === id)).filter(Boolean) as MembroComNome[];
-              const prazos = c.itens.map(m => m.data_limite ? String(m.data_limite).slice(0, 10) : '').filter(Boolean).sort();
-              const proximo = prazos[0];
-              const atrasado = !!proximo && isDateLate(proximo);
-              const novas = c.itens.reduce((a, m) => a + (msgsNaoLidas[m.id] || 0), 0);
-              const problemas = c.itens.filter(m => ['faltando_material','verificar_material'].includes(m.status)).length;
-              return (
-                <div className={`${tc.bgCard} border ${tc.borderStrong} rounded-xl p-3 flex flex-col gap-2 text-left transition-[border-color,box-shadow] duration-150 hover:shadow-[0_4px_12px_rgba(12,16,32,0.08)] ${theme === 'dark' ? 'hover:border-zinc-500' : 'hover:border-zinc-300'} ${atrasado ? 'border-l-[3px] border-l-red-500' : ''}`}>
-                  <div className="flex items-center gap-2 min-w-0">
-                    {clientInitial(c.clienteNome, c.clienteId)}
-                    <span className="font-semibold text-[15px] [overflow-wrap:anywhere]">{c.clienteNome} · {fmtCiclo(c.ciclo)}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {pessoas.length ? (
-                      <div className="flex -space-x-1.5">
-                        {pessoas.slice(0, 3).map(p => <Avatar key={p.id} pessoa={p} tamanho={22} className={`ring-2 ${theme === 'dark' ? 'ring-zinc-900' : 'ring-white'}`} />)}
-                        {pessoas.length > 3 && <span className={`w-[22px] h-[22px] rounded-full text-[10px] font-semibold inline-flex items-center justify-center ring-2 ${theme === 'dark' ? 'bg-zinc-800 text-zinc-300 ring-zinc-900' : 'bg-zinc-100 text-zinc-600 ring-white'}`}>+{pessoas.length - 3}</span>}
-                      </div>
-                    ) : <span className="text-xs text-zinc-400">Sem responsável</span>}
-                    <span className={`ml-auto text-xs whitespace-nowrap ${atrasado ? 'text-red-500 font-semibold' : 'text-zinc-500'}`} title={proximo ? (atrasado ? 'Prazo mais próximo, já passou' : 'Prazo mais próximo') : 'Sem prazo'}>
-                      {proximo ? `${atrasado ? 'Atrasado · ' : ''}${fmtDia(proximo)}` : 'Sem prazo'}
-                    </span>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2 text-sm"><ListTodo size={16}/>{qtd(c.itens.length,'subtarefa','subtarefas')}
-                    {!!problemas && chipCartao(qtd(problemas,'pendência','pendências'),'bg-red-100 text-red-800')}
-                    {!!novas && chipCartao(qtd(novas,'mensagem nova','mensagens novas'),'bg-brand-soft text-brand')}
-                  </div>
-                </div>
-              );
-            };
-
             const abrirDelegacaoDecupador = (c: { clienteId: string; ciclo: string; clienteNome: string; itens: Material[] }) => {
               setCicloAberto(null);
               setDelegationType('planner');
@@ -3291,31 +3378,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               if (de === 'decupado' && para === 'decupagem') return { voltar: true, aviso: 'Use Devolver ao decupador na lista.' };
               return { voltar: true, aviso: `Não dá para mover de ${nomeEtapa(de)} direto para ${nomeEtapa(para)}.` };
             };
-            // Filtros preservam cartões por cliente, ciclo e etapa.
-            const clientesNoQuadro = Array.from(new Map(cartoesQuadro.map(c => [c.clienteId, c.clienteNome])).entries()).sort((a, b) => a[1].localeCompare(b[1], 'pt-BR'));
-            const filtroCliente = clientesNoQuadro.some(([id]) => id === filtroQuadro.clienteId) ? filtroQuadro.clienteId : '';
-            const ciclosDoCliente = Array.from(new Set(cartoesQuadro.filter(c => c.clienteId === filtroCliente).map(c => c.ciclo))).sort((a, b) => numCiclo(a) - numCiclo(b));
-            const filtroCiclo = !!filtroCliente && ciclosDoCliente.includes(filtroQuadro.ciclo) ? filtroQuadro.ciclo : '';
-            const cartoesFiltrados = filtrarCiclos(cartoesQuadro, filtroCliente, filtroCiclo);
-            const seletor = `h-9 pl-3 pr-8 rounded-[10px] border ${tc.borderStrong} ${tc.bgCard} text-[13px] outline-none focus:border-brand min-w-0`;
-            const filtrosQuadro = (
-              <div className="flex flex-wrap items-center gap-2 mb-4">
-                <select aria-label="Filtrar por cliente" className={`${seletor} flex-1 sm:flex-none sm:w-56`} value={filtroCliente}
-                  onChange={(e) => setFiltroQuadro({ clienteId: e.target.value, ciclo: '' })}>
-                  <option value="">Todos os clientes</option>
-                  {clientesNoQuadro.map(([id, nome]) => <option key={id} value={id}>{nome}</option>)}
-                </select>
-                <select aria-label="Filtrar por ciclo" className={`${seletor} flex-1 sm:flex-none sm:w-44 disabled:opacity-50`} value={filtroCiclo} disabled={!filtroCliente}
-                  onChange={(e) => setFiltroQuadro({ clienteId: filtroCliente, ciclo: e.target.value })}>
-                  <option value="">{filtroCliente ? 'Todos os ciclos' : 'Escolha o cliente'}</option>
-                  {ciclosDoCliente.map(c => <option key={c} value={c}>{fmtCiclo(c)}</option>)}
-                </select>
-                {filtroCliente && <button type="button" onClick={() => setFiltroQuadro({ clienteId: '', ciclo: '' })} className="text-[13px] font-medium text-brand hover:underline underline-offset-4 px-1">Limpar</button>}
-                <span className="w-full sm:w-auto sm:ml-auto text-[12.5px] text-zinc-500">
-                  {qtd(cartoesFiltrados.length,'cartão','cartões')} · Abra um ciclo para ver as subtarefas
-                </span>
-              </div>
-            );
+            const { cartoesFiltrados, filtrosQuadro, filtroCliente, filtroCiclo } = filtrarQuadro(cartoesQuadro, filtroQuadro, setFiltroQuadro);
             const PREFIXO_GRUPO: Record<PlanSub, string> = { analise: 'analise', aprovados: 'rot', decupagem: 'emdec', problemas: 'prob', decupado: 'prod', manual: '', fila: 'emdec' };
             const verNaLista = (coluna: PlanSub, clienteId: string) => {
               const key = `${PREFIXO_GRUPO[coluna]}-${clienteId}`;
@@ -3326,19 +3389,6 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               setTimeout(() => document.getElementById(`grupo-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 150);
             };
             const naVistaQuadro = vistaPlanner === 'quadro';
-            const alternarVista = (
-              <div role="group" aria-label="Forma de ver" className={`inline-flex p-0.5 rounded-[10px] border ${tc.borderStrong} ${theme === 'dark' ? 'bg-zinc-900' : 'bg-white'}`}>
-                {([['lista', 'Lista', List], ['quadro', 'Kanban', SquareKanban]] as const).map(([v, label, Icone]) => {
-                  const on = vistaPlanner === v;
-                  return (
-                    <button key={v} type="button" aria-pressed={on} onClick={() => { setVistaPlanner(v); }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-[7px] rounded-lg text-[13px] font-medium transition-colors ${on ? 'bg-brand-soft text-brand dark:bg-brand/20 dark:text-brand-soft' : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'}`}>
-                      <Icone size={15} /> {label}
-                    </button>
-                  );
-                })}
-              </div>
-            );
             const totalQuadro = cartoesFiltrados.reduce((n,c)=>n+c.itens.length,0);
             const barraPlanejamento = (clienteId:string,ciclo:string,acao?:React.ReactNode) => {
               const coluna = planSub === 'problemas' ? 'decupagem' : planSub;
@@ -3401,7 +3451,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                   meta: naVistaQuadro ? qtd(totalQuadro,'roteiro','roteiros') : sub.label + ' · ' + head.meta,
                   crumb: 'Criação',
                   actions: <>
-                    {alternarVista}
+                    {alternarVista(vistaPlanner, setVistaPlanner)}
                     <button className={btnLine} onClick={() => {setVistaPlanner('lista');setActiveTab('planejamento','manual')}}>Novo ciclo</button>
                     <IconAction icon={RefreshCw} label="Sincronizar com o ClickUp" loading={syncing} onClick={syncWithClickUp} />
                     <button onClick={() => setIsImportModalOpen(true)} className={btnInk}><Download size={16} /> Importar do ClickUp</button>
@@ -3412,7 +3462,7 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
                 {/* QUADRO: todas as etapas lado a lado, um cartão por ciclo */}
                 {naVistaQuadro && filtrosQuadro}
                 {naVistaQuadro && (
-                  <QuadroKanban
+                  <QuadroKanban<CartaoCiclo>
                     key={filtroCliente + filtroCiclo}
                     colunas={colunasQuadro}
                     cartoes={cartoesFiltrados}
@@ -4235,56 +4285,120 @@ export function AdminDashboard({ materials: initialMaterials, initialClientes = 
               </div>
             );
           })()}
-          {/* ABA: CORES DO TEMA (seletor universal de cores) */}
-          {/* ABA: EDIÇÃO (por enquanto só a aba; o conteúdo ainda vai ser definido) */}
           {activeTab === 'edicao' && (() => {
-            const colunas = [
-              { id: 'organizado', titulo: 'Para produzir', cor: 'bg-zinc-400' },
-              { id: 'em_edicao', titulo: 'Em edição', cor: 'bg-blue-500' },
-              { id: 'revisao', titulo: 'Para Aprovação', cor: 'bg-violet-500' },
-              { id: 'pendente', titulo: 'Portal do cliente', cor: 'bg-amber-500' },
-              { id: 'aprovado', titulo: 'Aprovado', cor: 'bg-emerald-500' },
-              { id: 'stand_by', titulo: 'Stand By', cor: 'bg-orange-500' },
-              { id: 'concluido', titulo: 'Postado', cor: 'bg-teal-500' },
-            ];
-            const cartoes = materiais.flatMap(m => {
-              const coluna = colunaEdicao(m);
-              return coluna ? [{ id: m.id, coluna, m }] : [];
-            });
+            const quadro = vistaEdicao === 'quadro';
+            const atual = etapasEdicao.find(e => e.id === etapaEdicao)!;
+            const mudarVista = (v: typeof vistaEdicao) => {
+              setVistaEdicao(v);
+              try { localStorage.setItem('edicao-vista', v); } catch {}
+            };
+            const grupos = groupItems(porEtapa.get(atual.id) || []);
+            const cartoes: CicloPainel[] = quadro ? etapasEdicao.flatMap(e =>
+              Object.entries(groupItems(porEtapa.get(e.id) || [])).flatMap(([clienteId, g]) =>
+                Object.entries(g.ciclos).map(([ciclo, d]: [string, any]) => ({
+                  id: [e.id, clienteId, ciclo].join('|'), coluna: e.id, clienteId, clienteNome: g.cliente.nome, ciclo, itens: d.itens
+                }))
+              )
+            ) : [];
+            const { cartoesFiltrados, filtrosQuadro, filtroCliente, filtroCiclo } = filtrarQuadro(cartoes, filtroEdicao, setFiltroEdicao);
+            const abrirLista = (clienteId: string, ciclo: string, etapa: string) => {
+              mudarVista('lista');
+              setActiveTab('edicao', etapa);
+              const key = 'edicao-' + clienteId;
+              setOpenGroups(prev => prev.includes(key) ? prev : [...prev, key]);
+              setTimeout(() => document.getElementById(key + ciclo)?.scrollIntoView({ block: 'start', behavior: 'smooth' }), 150);
+            };
+            const mover = (itens: Material[], para: string): DecisaoQuadro => {
+              const alteracoes = itens.map(m => ({ m, patch: moverEdicao(m, para) }));
+              if (alteracoes.some(({ m, patch }) => patch.status === 'pendente' && !m.link_drive && !m.link_capa))
+                return { voltar: true, aviso: 'Adicione o link de cada material antes de enviar ao portal.' };
+              const salvar = async () => {
+                await Promise.all(alteracoes.map(({ m, patch }) => atualizarCamposTarefa(m, patch)));
+              };
+              if (itens.length > 1 || (alteracoes[0].patch.status && ['pendente','aprovado','concluido'].includes(para))) {
+                const destino = EDICAO.find(e => e.id === para)?.label;
+                const nome = itens.length > 1 ? itens.length + ' subtarefas deste ciclo' : '“' + itens[0].titulo + '”';
+                return { voltar: true, depois: () => openConfirm('Alterar etapa', 'Mover ' + nome + ' para ' + destino + '?', salvar, 'warning') };
+              }
+              return { mover: () => { void salvar(); } };
+            };
+            const adicionar = async (event: React.FormEvent<HTMLFormElement>) => {
+              event.preventDefault();
+              if (!novaSub || salvandoSub) return;
+              const titulo = String(new FormData(event.currentTarget).get('titulo') || '').trim();
+              const ciclo = Number(novaSub.ciclo);
+              if (!novaSub.cliente || !titulo || !Number.isSafeInteger(ciclo) || ciclo < 1)
+                return toast.error('Informe cliente, ciclo e título.');
+              setSalvandoSub(true);
+              try {
+                const { error } = await supabase.from('materiais').insert({ cliente_id: novaSub.cliente, ciclo, titulo, status: 'organizado', roteiro: '' });
+                if (error) return toast.error('Erro ao adicionar subtarefa: ' + error.message);
+                await loadData();
+                setNovaSub(null);
+                abrirLista(novaSub.cliente, 'CICLO ' + ciclo, 'organizado');
+                toast.success('Subtarefa adicionada em Para produzir.');
+              } finally { setSalvandoSub(false); }
+            };
+            const campo = `min-w-0 rounded-lg border ${tc.borderStrong} ${tc.bgCard} px-3 py-2 text-sm`;
             return (
-              <div className="min-w-0 text-left animate-in fade-in duration-300">
-                {pageHeader({ title: 'Edição', icon: Clapperboard, meta: cartoes.length === 1 ? '1 material' : `${cartoes.length} materiais` })}
-                <QuadroKanban
-                  colunas={colunas}
-                  cartoes={cartoes}
-                  dark={theme === 'dark'}
-                  rotulo={({ m }) => m.titulo}
-                  aoAbrir={({ m }) => openRoteiro(m)}
-                  aoSoltar={({ m }, para) => {
-                    const patch = moverEdicao(m, para);
-                    if (patch.status === 'pendente' && !m.link_drive && !m.link_capa)
-                      return { voltar: true, aviso: 'Adicione o link do material antes de enviar ao portal.' };
-                    const salvar = async () => { await atualizarCamposTarefa(m, patch); };
-                    if (patch.status && ['pendente', 'aprovado', 'concluido'].includes(para)) {
-                      const destino = colunas.find(c => c.id === para)?.titulo;
-                      return { voltar: true, depois: () => openConfirm('Alterar etapa', `Mover “${m.titulo}” para ${destino}?`, salvar, 'warning') };
-                    }
-                    return { mover: () => { void salvar(); } };
-                  }}
-                  renderCartao={({ m, coluna }) => (
-                    <div className={`space-y-2 rounded-xl border p-3 shadow-sm ${theme === 'dark' ? 'border-zinc-700 bg-zinc-900' : 'border-zinc-200 bg-white'}`}>
-                      <div className="truncate text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                        {m.cliente?.nome || 'Sem cliente'}{m.ciclo && ` · Ciclo ${m.ciclo}`}
-                      </div>
-                      <div className="break-words text-sm font-semibold">{m.titulo}</div>
-                      {m.status === 'ajustes' && statusChip('Ajustes', STATUS_INFO.ajustes.cls)}
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        {campoResponsaveis(m)}
-                        {campoEntrega(m, coluna === 'stand_by')}
-                      </div>
-                    </div>
-                  )}
-                />
+              <div className="max-w-[1800px] mx-auto text-left animate-in fade-in duration-300">
+                {pageHeader({
+                  title: 'Edição', icon: quadro ? SquareKanban : Clapperboard,
+                  meta: quadro ? qtd(totalEdicao, 'subtarefa', 'subtarefas') : atual.label + ' · ' + qtd(atual.count, 'subtarefa', 'subtarefas'),
+                  actions: <>
+                    {alternarVista(vistaEdicao, mudarVista)}
+                    {!quadro && <button className={btnInk} onClick={() => setNovaSub({ cliente: '', ciclo: '1' })}><Plus size={16}/> Adicionar subtarefa</button>}
+                  </>,
+                })}
+                {quadro ? <>
+                  {filtrosQuadro}
+                  <QuadroKanban<CicloPainel>
+                    key={filtroCliente + filtroCiclo}
+                    colunas={etapasEdicao.map(e => ({ id: e.id, titulo: e.label, cor: e.dot }))}
+                    cartoes={cartoesFiltrados}
+                    dark={theme === 'dark'}
+                    colunaEmFoco={etapaEdicao}
+                    rotulo={c => c.clienteNome + ' · ' + fmtCiclo(c.ciclo) + ' · Abrir subtarefas'}
+                    aoAbrir={c => abrirLista(c.clienteId, c.ciclo, c.coluna)}
+                    aoSoltar={(c, para) => mover(c.itens, para)}
+                    renderCartao={cartaoCiclo}
+                  />
+                </> : <>
+                  {subTabs(etapasEdicao, etapaEdicao, id => setActiveTab('edicao', id))}
+                  {novaSub && <form id="nova-sub-edicao" onSubmit={adicionar} className={`mb-4 rounded-xl border p-4 ${tc.bgCard} ${tc.borderStrong}`}>
+                    <h3 className="mb-3 text-sm font-semibold">Nova subtarefa · Para produzir</h3>
+                    <fieldset disabled={salvandoSub} className="flex flex-wrap gap-2">
+                      <select required aria-label="Cliente" className={campo + ' w-full sm:w-52'} value={novaSub.cliente} onChange={e => setNovaSub({...novaSub, cliente: e.target.value})}>
+                        <option value="">Escolha o cliente</option>
+                        {clientes.map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}
+                      </select>
+                      <label className="flex items-center gap-2 text-sm">Ciclo<input required type="number" min="1" className={campo + ' w-20'} value={novaSub.ciclo} onChange={e => setNovaSub({...novaSub, ciclo: e.target.value})}/></label>
+                      <input autoFocus required aria-label="Título da subtarefa" name="titulo" placeholder="Título da subtarefa" className={campo + ' grow basis-52'}/>
+                      <button className={btnInk} type="submit">{salvandoSub ? 'Salvando…' : 'Salvar'}</button>
+                      <button className={btnLine} type="button" onClick={() => setNovaSub(null)}>Cancelar</button>
+                    </fieldset>
+                  </form>}
+                  <div className="space-y-4">
+                    {!Object.keys(grupos).length && emptyState('Nenhuma subtarefa nesta etapa.')}
+                    {Object.entries(grupos).map(([clienteId, g]) => clientGroup('edicao-' + clienteId, g.cliente.nome, qtd(countItens(g), 'subtarefa', 'subtarefas'),
+                      Object.entries(g.ciclos).map(([ciclo, d]: [string, any]) => (
+                        <div key={ciclo} id={'edicao-' + clienteId + ciclo} className="scroll-mt-24">
+                          {cicloBar(ciclo, <button className={btnLine} onClick={() => setNovaSub({ cliente: clienteId, ciclo: String(d.itens[0].ciclo || 1) })}><Plus size={14}/> Adicionar subtarefa</button>)}
+                          {taskHead()}
+                          {d.itens.map((m: Material) => taskRow({
+                            m, ignoreLate: atual.id === 'stand_by',
+                            etapa: <select aria-label={'Etapa de ' + m.titulo} className={campo + ' max-w-full'} value={atual.id} onClick={e => e.stopPropagation()} onChange={e => {
+                              const decisao = mover([m], e.target.value);
+                              if ('mover' in decisao) decisao.mover();
+                              else if (decisao.aviso) toast.error(decisao.aviso);
+                              else decisao.depois?.();
+                            }}>{EDICAO.map(e => <option key={e.id} value={e.id}>{e.label}</option>)}</select>,
+                            actions: <>{pastaBtn(m)}{moreMenu('edicao-' + m.id, timelineItems(m))}</>,
+                          }))}
+                        </div>
+                      )), atual.dot))}
+                  </div>
+                </>}
               </div>
             );
           })()}
